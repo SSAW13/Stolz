@@ -10,13 +10,16 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::board::{Result, Role, User};
+use crate::{
+    board::{Result, Role, User},
+    i18n::Text,
+};
 
 pub const FILE_NAME: &str = "users.txt";
 pub const MAX_LOGIN: usize = 128;
 pub const HEADER: &[u8] = b"KANBAN-USERS-1\n";
-const WRONG_LOGIN: &str = "Неверный секретный логин. Уточните его у тимлида.";
-const EXPIRED: &str = "Доступ изменился. Войдите с действующим секретным логином.";
+const WRONG_LOGIN: Text = Text::WrongLogin;
+const EXPIRED: Text = Text::ExpiredAccess;
 
 #[derive(Serialize, Deserialize)]
 struct Sealed {
@@ -81,16 +84,13 @@ pub fn legacy_id(login: &str) -> String {
 
 impl Vault {
     pub fn read(bytes: &[u8]) -> Result<Self> {
-        let body = bytes
-            .strip_prefix(HEADER)
-            .ok_or("Файл пользователей не зашифрован или имеет неизвестный формат.")?;
-        serde_json::from_slice(body).map_err(|e| format!("Файл пользователей повреждён — {e}"))
+        let body = bytes.strip_prefix(HEADER).ok_or(Text::InvalidUsersFormat)?;
+        serde_json::from_slice(body).map_err(|e| Text::CorruptUsers.with(&[&e]))
     }
 
     pub fn write(&self) -> Result<Vec<u8>> {
         let mut bytes = HEADER.to_vec();
-        serde_json::to_writer(&mut bytes, self)
-            .map_err(|e| format!("Не удалось подготовить файл пользователей — {e}"))?;
+        serde_json::to_writer(&mut bytes, self).map_err(|e| Text::PrepareUsers.with(&[&e]))?;
         Ok(bytes)
     }
 
@@ -194,10 +194,10 @@ impl Vault {
     pub fn edit(&mut self, session: &Session, revision: [u8; 24], edit: EditAccount) -> Result<()> {
         let mut accounts = self.accounts(session)?;
         if accounts.roster[&session.account].user.role != Role::Lead {
-            return Err("Управлять пользователями может только тимлид.".into());
+            return Err(Text::OnlyLeadManagesUsers.into());
         }
         if revision != accounts.revision {
-            return Err("Список пользователей уже изменился. Откройте форму заново.".into());
+            return Err(Text::UsersChanged.into());
         }
         let roster = &mut accounts.roster;
         match edit {
@@ -210,7 +210,7 @@ impl Vault {
                 let name = validate_name(name)?;
                 let id = match id {
                     Some(id) if roster.contains_key(&id) => id,
-                    Some(_) => return Err("Пользователь уже удалён.".into()),
+                    Some(_) => return Err(Text::UserRemoved.into()),
                     None => Uuid::new_v4().to_string(),
                 };
                 let previous = roster.get(&id).and_then(|entry| entry.login_hash.clone());
@@ -230,7 +230,7 @@ impl Vault {
                     )?)
                 };
                 if login_hash.is_none() && !roster.contains_key(&id) {
-                    return Err("Задайте секретный логин для нового пользователя.".into());
+                    return Err(Text::NewLoginRequired.into());
                 }
                 roster.insert(
                     id.clone(),
@@ -241,7 +241,7 @@ impl Vault {
                 );
             }
             EditAccount::Remove(id) => {
-                let entry = roster.remove(&id).ok_or("Пользователь уже удалён.")?;
+                let entry = roster.remove(&id).ok_or(Text::UserRemoved)?;
                 if let Some(login_hash) = entry.login_hash {
                     self.keys.remove(&login_hash);
                 }
@@ -251,9 +251,7 @@ impl Vault {
             .values()
             .any(|entry| entry.user.role == Role::Lead && entry.has_login())
         {
-            return Err(
-                "На доске должен остаться хотя бы один тимлид с действующим логином.".into(),
-            );
+            return Err(Text::LeadRequired.into());
         }
         self.roster = seal(&session.key, b"kanban-roster-v1", roster)?;
         Ok(())
@@ -263,12 +261,10 @@ impl Vault {
 fn validate_login(login: &str) -> Result<()> {
     let login = login.trim();
     if login.is_empty() {
-        return Err("Введите секретный логин.".into());
+        return Err(Text::BlankLogin.into());
     }
     if login.chars().count() > MAX_LOGIN {
-        return Err(format!(
-            "Секретный логин может содержать до {MAX_LOGIN} символов."
-        ));
+        return Err(Text::LoginLength.with(&[&MAX_LOGIN]));
     }
     Ok(())
 }
@@ -276,7 +272,7 @@ fn validate_login(login: &str) -> Result<()> {
 fn validate_name(name: String) -> Result<String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 100 {
-        return Err("Имя должно содержать от 1 до 100 символов.".into());
+        return Err(Text::NameLength.into());
     }
     Ok(name.into())
 }
@@ -290,7 +286,7 @@ fn add_login(
 ) -> Result<String> {
     let (login_hash, key) = derive(salt, login.trim())?;
     if keys.contains_key(&login_hash) {
-        return Err("Этот секретный логин уже используется.".into());
+        return Err(Text::DuplicateLogin.into());
     }
     let mut access = AccessKey {
         account: id.into(),
@@ -305,11 +301,11 @@ fn add_login(
 fn derive(salt: &[u8; 16], login: &str) -> Result<(String, Zeroizing<[u8; 32]>)> {
     // The stored lookup hash and the wrapping key use separate parts of the KDF output.
     let mut material = Zeroizing::new([0; 64]);
-    let params = Params::new(19 * 1024, 2, 1, Some(64))
-        .map_err(|e| format!("Не удалось настроить хэширование логина — {e}"))?;
+    let params =
+        Params::new(19 * 1024, 2, 1, Some(64)).map_err(|e| Text::ConfigureHash.with(&[&e]))?;
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(login.as_bytes(), salt, material.as_mut())
-        .map_err(|e| format!("Не удалось получить ключ из логина — {e}"))?;
+        .map_err(|e| Text::DeriveLogin.with(&[&e]))?;
     let mut key = Zeroizing::new([0; 32]);
     key.copy_from_slice(&material[32..]);
     Ok((hex(&material[..32]), key))
@@ -317,7 +313,8 @@ fn derive(salt: &[u8; 16], login: &str) -> Result<(String, Zeroizing<[u8; 32]>)>
 
 fn seal(key: &[u8; 32], context: &[u8], value: &impl Serialize) -> Result<Sealed> {
     let nonce = random()?;
-    let plaintext = Zeroizing::new(serde_json::to_vec(value).map_err(|e| e.to_string())?);
+    let plaintext =
+        Zeroizing::new(serde_json::to_vec(value).map_err(|e| Text::PrepareUsers.with(&[&e]))?);
     let bytes = XChaCha20Poly1305::new(key.into())
         .encrypt(
             (&nonce).into(),
@@ -326,7 +323,7 @@ fn seal(key: &[u8; 32], context: &[u8], value: &impl Serialize) -> Result<Sealed
                 aad: context,
             },
         )
-        .map_err(|_| "Не удалось зашифровать файл пользователей.")?;
+        .map_err(|_| Text::EncryptUsers)?;
     Ok(Sealed { nonce, bytes })
 }
 
@@ -340,15 +337,14 @@ fn open<T: DeserializeOwned>(key: &[u8; 32], context: &[u8], sealed: &Sealed) ->
                     aad: context,
                 },
             )
-            .map_err(|_| "Не удалось расшифровать файл пользователей.")?,
+            .map_err(|_| Text::DecryptUsers)?,
     );
-    serde_json::from_slice(&plaintext).map_err(|e| format!("Файл пользователей повреждён — {e}"))
+    serde_json::from_slice(&plaintext).map_err(|e| Text::CorruptUsers.with(&[&e]))
 }
 
 fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
-    getrandom::fill(&mut bytes)
-        .map_err(|e| format!("Не удалось получить случайные данные — {e}"))?;
+    getrandom::fill(&mut bytes).map_err(|e| Text::RandomFailed.with(&[&e]))?;
     Ok(bytes)
 }
 

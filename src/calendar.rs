@@ -1,27 +1,37 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Datelike, Local, Months, NaiveDate, NaiveTime, TimeZone};
-use eframe::egui::{Button, Color32, ComboBox, Grid, RichText, ScrollArea, TextEdit, Ui};
+use eframe::egui::{Button, ComboBox, Grid, RichText, ScrollArea, TextEdit, Ui};
 
-use crate::board::{Action, Board, Reminder, ReminderRecipient, Status, Task, User};
+use crate::{
+    board::{Action, Board, Reminder, ReminderRecipient, Result, Status, Task, User},
+    i18n::{Language, Text},
+    preferences::Preferences,
+};
 
-const MONTHS: [&str; 12] = [
-    "Январь",
-    "Февраль",
-    "Март",
-    "Апрель",
-    "Май",
-    "Июнь",
-    "Июль",
-    "Август",
-    "Сентябрь",
-    "Октябрь",
-    "Ноябрь",
-    "Декабрь",
+const MONTHS: [Text; 12] = [
+    Text::January,
+    Text::February,
+    Text::March,
+    Text::April,
+    Text::May,
+    Text::June,
+    Text::July,
+    Text::August,
+    Text::September,
+    Text::October,
+    Text::November,
+    Text::December,
 ];
-const ACCENT: Color32 = Color32::from_rgb(77, 63, 182);
-const RED: Color32 = Color32::from_rgb(159, 43, 56);
-pub const TODAY_BACKGROUND: Color32 = Color32::from_rgb(255, 232, 233);
+const WEEKDAYS: [Text; 7] = [
+    Text::Monday,
+    Text::Tuesday,
+    Text::Wednesday,
+    Text::Thursday,
+    Text::Friday,
+    Text::Saturday,
+    Text::Sunday,
+];
 
 pub struct Calendar {
     month: NaiveDate,
@@ -56,6 +66,10 @@ impl Calendar {
         today: NaiveDate,
         can_save: bool,
     ) -> Option<Selection> {
+        let preferences = Preferences::current(ui.ctx());
+        let language = preferences.language;
+        let tr = |key: Text| key.get(language);
+        let palette = preferences.theme.palette();
         let reminders: Vec<_> = board
             .reminders
             .iter()
@@ -69,20 +83,20 @@ impl Calendar {
             .chain(reminders.iter().map(|(_, _, time)| time.date_naive()))
             .collect();
 
-        ui.heading("Календарь");
+        ui.heading(tr(Text::Calendar));
         ui.horizontal(|ui| {
-            if ui.button("‹").on_hover_text("Предыдущий месяц").clicked() {
+            if ui.button("‹").on_hover_text(tr(Text::PrevMonth)).clicked() {
                 self.shift(false);
             }
             ui.strong(format!(
                 "{} {}",
-                MONTHS[self.month.month0() as usize],
+                tr(MONTHS[self.month.month0() as usize]),
                 self.month.year()
             ));
-            if ui.button("›").on_hover_text("Следующий месяц").clicked() {
+            if ui.button("›").on_hover_text(tr(Text::NextMonth)).clicked() {
                 self.shift(true);
             }
-            if ui.button("Сегодня").clicked() {
+            if ui.button(tr(Text::TodayButton)).clicked() {
                 self.selected = today;
                 self.month = month_start(today);
             }
@@ -91,8 +105,8 @@ impl Calendar {
             .min_col_width(63.0)
             .spacing([4.0, 4.0])
             .show(ui, |ui| {
-                for day in ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"] {
-                    ui.label(RichText::new(day).weak());
+                for day in WEEKDAYS {
+                    ui.label(RichText::new(tr(day)).weak());
                 }
                 ui.end_row();
                 let offset = self.month.weekday().num_days_from_monday();
@@ -105,11 +119,11 @@ impl Calendar {
                         let mark = if has_events { " •" } else { "" };
                         let mut label = RichText::new(format!("{}{mark}", date.day()));
                         if date == today {
-                            label = label.strong().color(ACCENT);
+                            label = label.strong().color(palette.accent);
                         }
                         let mut button = Button::selectable(date == self.selected, label);
                         if date == today && has_events {
-                            button = button.fill(TODAY_BACKGROUND);
+                            button = button.fill(palette.today);
                         }
                         if ui.add_sized([63.0, 28.0], button).clicked() {
                             self.selected = date;
@@ -124,7 +138,7 @@ impl Calendar {
             });
         ui.separator();
 
-        ui.strong(display_date(self.selected));
+        ui.strong(display_date(self.selected, language));
         let mut selection = None;
         ScrollArea::vertical()
             .id_salt("calendar-day")
@@ -142,7 +156,7 @@ impl Calendar {
                             "#{:03} {} · {}",
                             task.id,
                             task.title,
-                            task.status.label()
+                            task.status.label(language)
                         ))
                         .clicked()
                     {
@@ -166,27 +180,32 @@ impl Calendar {
                             label.strikethrough().weak()
                         });
                         if reminder.owner.is_none() {
-                            ui.label(RichText::new("Для всех").weak());
+                            ui.label(RichText::new(tr(Text::VisibleToAll)).weak());
                         }
-                        if pending && ui.add_enabled(can_save, Button::new("Готово")).clicked()
+                        if pending
+                            && ui
+                                .add_enabled(can_save, Button::new(tr(Text::Acknowledge)))
+                                .clicked()
                         {
                             selection =
                                 Some(Selection::Save(Action::AcknowledgeReminder { id: *id }));
                         }
                         if reminder.can_remove(&actor.id)
-                            && ui.add_enabled(can_save, Button::new("Удалить")).clicked()
+                            && ui
+                                .add_enabled(can_save, Button::new(tr(Text::Delete)))
+                                .clicked()
                         {
                             selection = Some(Selection::Save(Action::RemoveReminder { id: *id }));
                         }
                     });
                 }
                 if !has_items {
-                    ui.label(RichText::new("На этот день ничего не запланировано").weak());
+                    ui.label(RichText::new(tr(Text::EmptyDay)).weak());
                 }
             });
 
         ui.add_space(6.0);
-        ui.strong("Новое напоминание");
+        ui.strong(tr(Text::NewReminder));
         if actor.can_choose_reminder_recipient() {
             self.choose_recipient(ui, actor, users, can_save);
         } else {
@@ -198,14 +217,14 @@ impl Calendar {
                 TextEdit::singleline(&mut self.reminder_time)
                     .desired_width(56.0)
                     .char_limit(5)
-                    .hint_text("ЧЧ:ММ"),
+                    .hint_text(tr(Text::TimeHint)),
             );
             ui.add_enabled(
                 can_save,
                 TextEdit::singleline(&mut self.reminder_text)
                     .desired_width(240.0)
                     .char_limit(160)
-                    .hint_text("О чём напомнить"),
+                    .hint_text(tr(Text::ReminderPlaceholder)),
             );
             let at = NaiveTime::parse_from_str(self.reminder_time.trim(), "%H:%M")
                 .ok()
@@ -218,7 +237,7 @@ impl Calendar {
             if ui
                 .add_enabled(
                     can_save && !self.reminder_text.trim().is_empty() && at.is_some(),
-                    Button::new("Добавить"),
+                    Button::new(tr(Text::Add)),
                 )
                 .clicked()
                 && let Some(at) = at
@@ -235,9 +254,7 @@ impl Calendar {
                 selection = Some(Selection::Save(action));
             }
             if at.is_none() && !self.reminder_text.trim().is_empty() {
-                ui.label(
-                    RichText::new("Укажите доступное местное время в формате ЧЧ:ММ.").color(RED),
-                );
+                ui.label(RichText::new(tr(Text::InvalidLocalTime)).color(palette.danger));
             }
         });
         selection
@@ -255,23 +272,25 @@ impl Calendar {
         users: &BTreeMap<String, User>,
         can_save: bool,
     ) {
+        let language = Preferences::current(ui.ctx()).language;
+        let tr = |key: Text| key.get(language);
         if matches!(&self.recipient, Some(ReminderRecipient::User(id)) if !users.contains_key(id)) {
             self.recipient = None;
         }
         let label = match &self.recipient {
-            None => "Себе",
-            Some(ReminderRecipient::Everyone) => "Всем",
+            None => tr(Text::Myself),
+            Some(ReminderRecipient::Everyone) => tr(Text::Everyone),
             Some(ReminderRecipient::User(id)) => users[id].name.as_str(),
         };
         ui.add_enabled_ui(can_save, |ui| {
             ComboBox::from_id_salt("reminder-recipient")
                 .selected_text(label)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.recipient, None, "Себе");
+                    ui.selectable_value(&mut self.recipient, None, tr(Text::Myself));
                     ui.selectable_value(
                         &mut self.recipient,
                         Some(ReminderRecipient::Everyone),
-                        "Всем",
+                        tr(Text::Everyone),
                     );
                     let mut recipients: Vec<_> =
                         users.values().filter(|user| user.id != actor.id).collect();
@@ -300,32 +319,34 @@ impl Calendar {
     }
 }
 
-pub fn parse_deadline(text: &str) -> Result<Option<NaiveDate>, &'static str> {
+pub fn parse_deadline(text: &str, language: Language) -> Result<Option<NaiveDate>> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
     }
-    let invalid = "Укажите существующую дату в формате ДД.ММ.ГГГГ.";
+    let invalid = || Text::InvalidDate.with(&[&Text::DateHint.get(language)]);
     if text.len() != 10 {
-        return Err(invalid);
+        return Err(invalid());
     }
     NaiveDate::parse_from_str(text, "%d.%m.%Y")
+        .or_else(|_| NaiveDate::parse_from_str(text, "%d/%m/%Y"))
         .ok()
         .filter(|date| (1..=9999).contains(&date.year()))
         .map(Some)
-        .ok_or(invalid)
+        .ok_or_else(invalid)
 }
 
-pub fn display_date(date: NaiveDate) -> String {
-    date.format("%d.%m.%Y").to_string()
+pub fn display_date(date: NaiveDate, language: Language) -> String {
+    date.format(language.date_format()).to_string()
 }
 
-pub fn remaining(deadline: NaiveDate, today: NaiveDate) -> String {
+pub fn remaining(deadline: NaiveDate, today: NaiveDate, language: Language) -> String {
     match (deadline - today).num_days() {
-        0 => "сегодня".into(),
-        1 => "завтра".into(),
-        days if days > 1 => format!("через {days} дн."),
-        days => format!("просрочено на {} дн.", -days),
+        0 => Text::Today.get(language).into(),
+        1 => Text::Tomorrow.get(language).into(),
+        -1 => Text::LateOneDay.get(language).into(),
+        days if days > 1 => Text::InDays.format(language, &[&days]),
+        days => Text::LateDays.format(language, &[&-days]),
     }
 }
 

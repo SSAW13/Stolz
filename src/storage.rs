@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 use crate::{
     accounts::{Accounts, EditAccount, FILE_NAME, HEADER, Session, Vault, legacy_id},
     board::{Action, Board, Event, Result, User, parse_users},
+    i18n::{AppError, Text},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,15 +60,15 @@ impl Store {
         let (legacy, replacing) = match (startup, configuration(&root)?) {
             (Startup::Legacy, Configuration::Legacy(users)) => (users, true),
             (Startup::New { .. }, Configuration::Missing) => (BTreeMap::new(), false),
-            _ => return Err("Настройка уже изменилась. Проверьте состояние и повторите.".into()),
+            _ => return Err(Text::SetupChanged.into()),
         };
         let journal_exists = !replacing && directory_exists(&journal)?;
         let discarded_exists = !replacing && directory_exists(&discarded)?;
         if (journal_exists || discarded_exists) && !confirmed_reset {
-            return Err("Подтвердите удаление старых данных доски.".into());
+            return Err(Text::ConfirmRemoveData.into());
         }
         if journal_exists && discarded_exists {
-            return Err("Найдены board-data и незавершённый сброс board-data.reset. Переместите один из каталогов из общей папки и повторите настройку.".into());
+            return Err(Text::ResetCollision.into());
         }
 
         let (vault, session) = Vault::create(legacy, name, login)?;
@@ -75,15 +76,14 @@ impl Store {
         let bytes = vault.write()?;
         // Stage the old journal on the same share before publishing the new roster.
         if journal_exists {
-            fs::rename(&journal, &discarded)
-                .map_err(|e| format!("Не удалось подготовить удаление старой доски — {e}"))?;
+            fs::rename(&journal, &discarded).map_err(|e| Text::PrepareReset.with(&[&e]))?;
         }
         if let Err(error) = write_users(&target, &bytes, replacing) {
             if journal_exists
                 && matches!(fs::symlink_metadata(&target), Err(e) if e.kind() == io::ErrorKind::NotFound)
             {
                 fs::rename(&discarded, &journal)
-                    .map_err(|e| format!("{error} Не удалось вернуть старую доску — {e}"))?;
+                    .map_err(|e| Text::RestoreBoard.with(&[&e]).after(error.clone()))?;
             }
             return Err(error);
         }
@@ -137,7 +137,7 @@ impl Store {
         match fs::read(&path) {
             Ok(bytes) => {
                 let mut event: Event = serde_json::from_slice(&bytes)
-                    .map_err(|e| format!("Ошибка в записи доски №{number} — {e}"))?;
+                    .map_err(|e| Text::BadJournalEntry.with(&[&number, &e]))?;
                 if event.format == 1 {
                     event.format = 2;
                     event.actor = legacy_id(&event.actor);
@@ -154,7 +154,7 @@ impl Store {
                 Ok(Some(event))
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("Ошибка чтения записи №{number} — {e}")),
+            Err(e) => Err(Text::ReadJournalEntry.with(&[&number, &e])),
         }
     }
 
@@ -168,7 +168,7 @@ impl Store {
     pub fn snapshot(
         &self,
         board: &mut std::sync::Arc<Board>,
-    ) -> Result<(Accounts, Option<String>)> {
+    ) -> Result<(Accounts, Option<AppError>)> {
         let _lock = folder_lock(&self.root, false)?;
         let accounts = self.accounts()?;
         Ok((accounts, self.refresh(board).err()))
@@ -186,10 +186,10 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound && board.revision == 0 => {
                 fs::metadata(&self.root)
                     .map(|_| ())
-                    .map_err(|e| format!("Общая папка недоступна — {e}"))
+                    .map_err(|e| Text::FolderUnavailable.with(&[&e]))
             }
-            Ok(_) => Err("В общей папке board-data должен быть каталогом.".into()),
-            Err(e) => Err(format!("Не удалось открыть board-data — {e}")),
+            Ok(_) => Err(Text::BoardDirectory.into()),
+            Err(e) => Err(Text::OpenBoardData.with(&[&e])),
         }
     }
 
@@ -202,8 +202,7 @@ impl Store {
             .map(|(id, entry)| (id, entry.user))
             .collect();
         let actor = &users[self.account()];
-        fs::create_dir_all(self.journal())
-            .map_err(|e| format!("Не удалось создать board-data — {e}"))?;
+        fs::create_dir_all(self.journal()).map_err(|e| Text::CreateBoardData.with(&[&e]))?;
         self.catch_up(board)?;
         board.validate(&users, actor, &action)?;
         let event = Event {
@@ -214,7 +213,7 @@ impl Store {
             author: actor.name.clone(),
             time: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
+                .map_err(|e| Text::SystemClock.with(&[&e]))?
                 .as_secs() as i64,
             action,
         };
@@ -229,7 +228,7 @@ impl Store {
             .write(true)
             .create_new(true)
             .open(&temp)
-            .map_err(|e| format!("Не удалось подготовить запись — {e}"))?;
+            .map_err(|e| Text::PrepareJournalEntry.with(&[&e]))?;
         let written = (|| -> io::Result<()> {
             serde_json::to_writer(&mut file, event)?;
             file.write_all(b"\n")?;
@@ -248,19 +247,15 @@ impl Store {
             {
                 return Ok(());
             }
-            return Err(format!(
-                "Сохранение не подтверждено — {e}. После обновления проверьте, появилось ли изменение."
-            ));
+            return Err(Text::SaveUnconfirmed.with(&[&e]));
         }
         Ok(())
     }
 }
 
 fn read_vault(root: &Path) -> Result<Vault> {
-    let bytes = Zeroizing::new(
-        fs::read(root.join(FILE_NAME))
-            .map_err(|e| format!("Не удалось открыть файл пользователей — {e}"))?,
-    );
+    let bytes =
+        Zeroizing::new(fs::read(root.join(FILE_NAME)).map_err(|e| Text::OpenUsers.with(&[&e]))?);
     Vault::read(&bytes)
 }
 
@@ -272,28 +267,27 @@ fn configuration(root: &Path) -> Result<Configuration> {
         }
         Ok(bytes) => {
             let bytes = Zeroizing::new(bytes);
-            let text = std::str::from_utf8(&bytes)
-                .map_err(|_| "Не удалось распознать формат файла пользователей.")?;
+            let text = std::str::from_utf8(&bytes).map_err(|_| Text::UnknownUsersFormat)?;
             parse_users(text).map(Configuration::Legacy)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            fs::metadata(root).map_err(|e| format!("Общая папка недоступна — {e}"))?;
+            fs::metadata(root).map_err(|e| Text::FolderUnavailable.with(&[&e]))?;
             match fs::symlink_metadata(path) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Configuration::Missing),
-                Err(e) => Err(format!("Не удалось проверить файл пользователей — {e}")),
-                Ok(_) => Err("Файл пользователей существует, но недоступен для чтения.".into()),
+                Err(e) => Err(Text::CheckUsersFile.with(&[&e])),
+                Ok(_) => Err(Text::UsersUnreadable.into()),
             }
         }
-        Err(e) => Err(format!("Не удалось открыть файл пользователей — {e}")),
+        Err(e) => Err(Text::OpenUsers.with(&[&e])),
     }
 }
 
 fn directory_exists(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => Ok(true),
-        Ok(_) => Err(format!("{} должен быть каталогом.", path.display())),
+        Ok(_) => Err(Text::ExpectedDirectory.with(&[&path.display()])),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("Не удалось проверить {} — {e}", path.display())),
+        Err(e) => Err(Text::CheckPath.with(&[&path.display(), &e])),
     }
 }
 
@@ -318,19 +312,17 @@ fn write_users(target: &Path, bytes: &[u8], replace: bool) -> Result<()> {
         Ok(()) => Ok(()),
         // The server might have published the file before the connection dropped.
         Err(_) if fs::read(target).is_ok_and(|saved| saved == bytes) => Ok(()),
-        Err(e) => Err(format!("Не удалось сохранить файл пользователей — {e}")),
+        Err(e) => Err(Text::SaveUsersFile.with(&[&e])),
     }
 }
 
 fn remove_discarded(path: &Path) -> Result<()> {
-    fs::remove_dir_all(path).map_err(|e| {
-        format!("Не удалось удалить старую доску — {e}. Проверьте доступ к board-data.reset и повторите вход тимлида.")
-    })
+    fs::remove_dir_all(path).map_err(|e| Text::RemoveOldBoard.with(&[&e]))
 }
 
 fn folder_lock(root: &Path, exclusive: bool) -> Result<File> {
-    let lock = lock_file(&root.join("kanban.lock"))
-        .map_err(|e| format!("Блокировка записи недоступна — {e}"))?;
+    let lock =
+        lock_file(&root.join("kanban.lock")).map_err(|e| Text::WriteLockUnavailable.with(&[&e]))?;
     let start = Instant::now();
     loop {
         let result = if exclusive {
@@ -344,10 +336,10 @@ fn folder_lock(root: &Path, exclusive: bool) -> Result<File> {
                 thread::sleep(Duration::from_millis(75));
             }
             Err(TryLockError::WouldBlock) => {
-                return Err("Доска занята. Повторите сохранение через несколько секунд.".into());
+                return Err(Text::BoardBusy.into());
             }
             Err(TryLockError::Error(e)) => {
-                return Err(format!("Не удалось заблокировать запись — {e}"));
+                return Err(Text::WriteLockFailed.with(&[&e]));
             }
         }
     }

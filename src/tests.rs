@@ -80,7 +80,10 @@ fn save(store: &Store, board: &mut Board, action: Action) {
 }
 
 fn reject(store: &Store, board: &mut Board, action: Action) -> String {
-    store.commit(board, Uuid::new_v4(), action).unwrap_err()
+    store
+        .commit(board, Uuid::new_v4(), action)
+        .unwrap_err()
+        .to_string()
 }
 
 fn assign(revision: u64, assignee: &str) -> Action {
@@ -259,7 +262,7 @@ fn typed_login_controls_session_and_permissions() {
         .unwrap();
     let refused = receive();
     assert!(refused.account.is_none());
-    assert!(refused.users.unwrap_err().contains("Неверный"));
+    assert!(refused.users.unwrap_err().to_string().contains("Неверный"));
 
     commands
         .send(SessionCommand::SignIn(secret("lead")))
@@ -597,8 +600,11 @@ fn deadlines_survive_replay_and_only_leads_can_change_them() {
         .collect();
     assert_eq!(reopened.tasks[&1].deadline, None);
     assert_eq!(reopened.tasks[&2].deadline, Some(tomorrow));
-    assert_eq!(crate::calendar::remaining(tomorrow, today), "завтра");
-    assert!(crate::calendar::parse_deadline("31.11.2026").is_err());
+    assert_eq!(
+        crate::calendar::remaining(tomorrow, today, crate::i18n::Language::Russian),
+        "завтра"
+    );
+    assert!(crate::calendar::parse_deadline("31.11.2026", crate::i18n::Language::Russian).is_err());
 
     use eframe::egui::{CentralPanel, Context, RawInput, Shape};
     let mut calendar = crate::calendar::Calendar::new(tomorrow);
@@ -751,4 +757,95 @@ fn reminder_roles_recipients_and_acknowledgements_apply_to_each_user() {
 
     save(&lead, &mut board, Action::RemoveReminder { id: 1 });
     assert!(!board.reminders.contains_key(&1));
+}
+
+#[test]
+fn calendar_and_validation_are_localized_in_all_four_languages() {
+    use chrono::NaiveDate;
+    use eframe::egui::{CentralPanel, Context, RawInput, Shape};
+
+    use crate::{
+        i18n::Language,
+        preferences::{Preferences, Theme},
+    };
+
+    let date = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+    let board = Board::default();
+    let user = crate::board::User {
+        id: "test".into(),
+        name: "Sample".into(),
+        role: Role::Lead,
+    };
+    let users = std::collections::BTreeMap::new();
+    for (language, settings_label, calendar_label, month_label, date_format) in [
+        (
+            Language::Russian,
+            "Настройки",
+            "Календарь",
+            "Ноябрь",
+            "30.11.2026",
+        ),
+        (
+            Language::English,
+            "Settings",
+            "Calendar",
+            "November",
+            "30/11/2026",
+        ),
+        (
+            Language::Spanish,
+            "Ajustes",
+            "Calendario",
+            "Noviembre",
+            "30/11/2026",
+        ),
+        (
+            Language::German,
+            "Einstellungen",
+            "Kalender",
+            "November",
+            "30.11.2026",
+        ),
+    ] {
+        let ctx = Context::default();
+        Preferences {
+            language,
+            theme: Theme::Dracula,
+        }
+        .install(&ctx);
+        let mut calendar = crate::calendar::Calendar::new(date);
+        let frame = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                ui.label(crate::i18n::Text::Settings.get(language));
+                calendar.show(ui, &board, &user, &users, date, true);
+            });
+        });
+        for label in [settings_label, calendar_label, month_label, date_format] {
+            assert!(
+                frame.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, Shape::Text(text) if text.galley.text().contains(label))
+                }),
+                "{language:?}: {label}"
+            );
+        }
+        assert_eq!(
+            crate::calendar::parse_deadline(date_format, language).unwrap(),
+            Some(date)
+        );
+        let missing_login = board
+            .validate(
+                &users,
+                &user,
+                &Action::SetDeadline {
+                    task: 81,
+                    revision: 0,
+                    deadline: None,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(
+            missing_login.localized(language),
+            crate::i18n::Text::TaskMissing.get(language)
+        );
+    }
 }

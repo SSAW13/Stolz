@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 use crate::{
     accounts::EditAccount,
     board::{Action, Board, Result, User},
+    i18n::{AppError, Text},
     storage::{Startup, Store},
 };
 
@@ -40,7 +41,7 @@ pub struct Update {
     pub accounts_revision: Option<[u8; 24]>,
     pub users_without_login: BTreeSet<String>,
     pub board: Arc<Board>,
-    pub sync_error: Option<String>,
+    pub sync_error: Option<AppError>,
     pub saved: Option<Result<()>>,
     pub account_saved: Option<Result<()>>,
     pub session_changed: bool,
@@ -166,6 +167,6 @@ pub fn start(ctx: Context, root: Result<PathBuf>) -> (Sender<Command>, Receiver<
     (commands, inbox)
 }
 
-fn sign_in_required() -> String {
-    "Войдите, чтобы сохранить изменение.".into()
+fn sign_in_required() -> AppError {
+    Text::SignInRequired.into()
 }

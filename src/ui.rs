@@ -16,33 +16,11 @@ use crate::{
     accounts::{EditAccount, MAX_LOGIN},
     board::{Action, Board, Result, Role, Status, Task, User},
     calendar::{self, Calendar, EventKind, Selection},
+    i18n::{AppError, Language, Text},
+    preferences::{Palette, Preferences, Theme},
     storage::Startup,
     worker::{self, Command, Update},
 };
-
-const BACKGROUND: Color32 = Color32::from_rgb(244, 245, 250);
-const WHITE: Color32 = Color32::WHITE;
-const INK: Color32 = Color32::from_rgb(29, 32, 51);
-const MUTED: Color32 = Color32::from_rgb(91, 96, 116);
-const BORDER: Color32 = Color32::from_rgb(221, 224, 235);
-const ACCENT: Color32 = Color32::from_rgb(77, 63, 182);
-const RED: Color32 = Color32::from_rgb(159, 43, 56);
-const GREEN: Color32 = Color32::from_rgb(30, 109, 80);
-
-pub fn configure(ctx: &Context) {
-    let mut style = egui::Style {
-        visuals: egui::Visuals::light(),
-        ..Default::default()
-    };
-    style.visuals.override_text_color = Some(INK);
-    style.visuals.panel_fill = BACKGROUND;
-    style.visuals.window_fill = WHITE;
-    style.visuals.extreme_bg_color = Color32::from_rgb(248, 249, 252);
-    style.visuals.selection.bg_fill = Color32::from_rgb(221, 217, 250);
-    style.spacing.button_padding = egui::vec2(11.0, 6.0);
-    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    ctx.set_style(style);
-}
 
 #[derive(Clone, Copy)]
 struct Drag {
@@ -93,20 +71,23 @@ pub struct App {
     account_pending: bool,
     session_pending: bool,
     pending: Option<AfterSave>,
-    error: Option<String>,
+    error: Option<AppError>,
     search: String,
     mine: bool,
     selected: Option<u64>,
     deadline: Option<DeadlineDraft>,
     calendar: Option<Calendar>,
-    info_open: bool,
+    settings_open: bool,
+    preferences: Preferences,
+    settings_error: Option<AppError>,
     create: bool,
     draft: Draft,
     comment: String,
 }
 
 impl App {
-    pub fn new(ctx: Context, root: Result<PathBuf>) -> Self {
+    pub fn new(ctx: Context, root: Result<PathBuf>, preferences: Preferences) -> Self {
+        preferences.install(&ctx);
         let (commands, inbox) = worker::start(ctx, root);
         Self {
             commands,
@@ -126,7 +107,9 @@ impl App {
             selected: None,
             deadline: None,
             calendar: None,
-            info_open: false,
+            settings_open: false,
+            preferences,
+            settings_error: None,
             create: false,
             draft: Draft::default(),
             comment: String::new(),
@@ -135,7 +118,7 @@ impl App {
 
     fn change_session(&mut self, command: Command) {
         if self.commands.send(command).is_err() {
-            self.error = Some("Перезапустите приложение и повторите вход.".into());
+            self.error = Some(Text::RestartSignIn.into());
             return;
         }
         self.session_pending = true;
@@ -145,7 +128,7 @@ impl App {
         self.selected = None;
         self.deadline = None;
         self.calendar = None;
-        self.info_open = false;
+        self.settings_open = false;
         self.manage_users = false;
         self.account_draft = None;
         self.create = false;
@@ -154,9 +137,12 @@ impl App {
     }
 
     fn sign_in_form(&mut self, ui: &mut Ui, update: Option<&Update>) {
+        let language = self.preferences.language;
+        let tr = |key: Text| key.get(language);
+        let palette = self.preferences.theme.palette();
         Frame::new()
-            .fill(WHITE)
-            .stroke(Stroke::new(1.0_f32, BORDER))
+            .fill(palette.surface)
+            .stroke(Stroke::new(1.0_f32, palette.border))
             .corner_radius(12)
             .inner_margin(20)
             .show(ui, |ui| {
@@ -164,31 +150,39 @@ impl App {
                 let startup = match update.map(|update| &update.startup) {
                     Some(Ok(startup)) => *startup,
                     Some(Err(error)) => {
-                        ui.label(RichText::new(error).color(RED));
-                        if ui.button("Повторить").clicked() {
+                        ui.label(RichText::new(error.localized(language)).color(palette.danger));
+                        if ui.button(tr(Text::Retry)).clicked() {
                             let _ = self.commands.send(Command::Refresh);
                         }
+                        self.settings_button(ui);
                         return;
                     }
                     None => {
-                        ui.label("Проверка общей папки…");
+                        ui.label(tr(Text::CheckingFolder));
+                        self.settings_button(ui);
                         return;
                     }
                 };
                 let setup = startup != Startup::Ready;
-                let title = if setup { "Настройка доски" } else { "Вход на доску" };
+                let title = if setup {
+                    tr(Text::BoardSetup)
+                } else {
+                    tr(Text::SignInTitle)
+                };
                 ui.label(RichText::new(title).size(24.0).strong());
                 if setup {
                     if startup == Startup::Legacy {
-                        ui.label("Список пользователей будет зашифрован. Карточки сохранятся. Назначьте участникам новые секретные логины после входа.");
+                        ui.label(tr(Text::Migration));
                     }
-                    ui.label("Имя тимлида");
+                    ui.label(tr(Text::LeadName));
                     ui.add_enabled(
                         !self.session_pending,
-                        TextEdit::singleline(&mut self.setup_name).char_limit(100).desired_width(f32::INFINITY),
+                        TextEdit::singleline(&mut self.setup_name)
+                            .char_limit(100)
+                            .desired_width(f32::INFINITY),
                     );
                 }
-                ui.label("Секретный логин");
+                ui.label(tr(Text::SecretLogin));
                 let input = ui.add_enabled(
                     !self.session_pending,
                     TextEdit::singleline(&mut *self.login_input)
@@ -198,10 +192,13 @@ impl App {
                         .desired_width(f32::INFINITY),
                 );
                 clear_login_history(ui, input.id);
-                self.info_button(ui);
+                self.settings_button(ui);
                 if setup {
-                    ui.label("Сохраните логин перед продолжением.");
-                    if ui.add_enabled(!self.session_pending, Button::new("Сгенерировать")).clicked() {
+                    ui.label(tr(Text::KeepLogin));
+                    if ui
+                        .add_enabled(!self.session_pending, Button::new(tr(Text::Generate)))
+                        .clicked()
+                    {
                         self.login_input = random_login();
                     }
                 }
@@ -209,7 +206,7 @@ impl App {
                 if reset_required {
                     ui.add_enabled(
                         !self.session_pending,
-                        egui::Checkbox::new(&mut self.confirmed_reset, "Удалить все старые карточки и комментарии"),
+                        egui::Checkbox::new(&mut self.confirmed_reset, tr(Text::ConfirmReset)),
                     );
                 }
                 let enter = (input.has_focus() || input.lost_focus())
@@ -218,8 +215,12 @@ impl App {
                     && !self.login_input.trim().is_empty()
                     && (!setup || !self.setup_name.trim().is_empty())
                     && (!reset_required || self.confirmed_reset);
-                let label = if setup { "Создать доступ тимлида" } else { "Войти" };
-                let clicked = ui.add_enabled(ready, primary(label)).clicked();
+                let label = if setup {
+                    tr(Text::CreateLead)
+                } else {
+                    tr(Text::SignIn)
+                };
+                let clicked = ui.add_enabled(ready, primary(palette, label)).clicked();
                 if ready && (clicked || (enter && !setup)) {
                     let secret = std::mem::take(&mut self.login_input);
                     if setup {
@@ -234,9 +235,9 @@ impl App {
                     }
                 }
                 if self.session_pending {
-                    ui.label(RichText::new("Подождите…").color(MUTED));
+                    ui.label(RichText::new(tr(Text::PleaseWait)).color(palette.muted));
                 } else if let Some(error) = &self.error {
-                    ui.label(RichText::new(error).color(RED));
+                    ui.label(RichText::new(error.localized(language)).color(palette.danger));
                 }
             });
     }
@@ -249,8 +250,7 @@ impl App {
         if self.commands.send(Command::Save(action)).is_ok() {
             self.pending = Some(after);
         } else {
-            self.error =
-                Some("Подключение к общей папке прервано. Перезапустите приложение.".into());
+            self.error = Some(Text::ConnectionLost.into());
         }
     }
 
@@ -328,9 +328,12 @@ impl App {
         update: Option<&Update>,
         today: NaiveDate,
     ) {
+        let language = self.preferences.language;
+        let tr = |key: Text| key.get(language);
+        let palette = self.preferences.theme.palette();
         Frame::new()
             .inner_margin(Margin::symmetric(24, 14))
-            .fill(WHITE)
+            .fill(palette.surface)
             .show(ui, |ui| {
                 let compact = ui.available_width() < 1080.0;
                 ui.allocate_ui_with_layout(
@@ -339,16 +342,16 @@ impl App {
                     |ui| {
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(36.0, 36.0), Sense::hover());
-                        ui.painter().rect_filled(rect, 10, ACCENT);
+                        ui.painter().rect_filled(rect, 10, palette.accent);
                         for (x, height) in [(9.0, 12.0), (16.0, 18.0), (23.0, 9.0)] {
                             let start = rect.min + egui::vec2(x, 9.0);
                             ui.painter().rect_filled(
                                 egui::Rect::from_min_size(start, egui::vec2(4.0, height)),
                                 1,
-                                WHITE,
+                                palette.on_accent,
                             );
                         }
-                        ui.label(RichText::new("Канбан").size(20.0).strong());
+                        ui.label(RichText::new(tr(Text::AppName)).size(20.0).strong());
                         if let (Some(update), Some(user)) = (update, user) {
                             let width = if compact { 280.0 } else { 310.0 };
                             self.upcoming_widget(ui, &update.board, &user.id, today, width);
@@ -359,7 +362,7 @@ impl App {
                             Layout::right_to_left(Align::Center),
                             |ui| {
                                 if let Some(user) = user {
-                                    self.info_button(ui);
+                                    self.settings_button(ui);
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(155.0, 36.0),
                                         Layout::top_down(Align::Min),
@@ -372,57 +375,67 @@ impl App {
                                             )
                                             .on_hover_text(&user.name);
                                             ui.label(
-                                                RichText::new(user.role.label())
+                                                RichText::new(user.role.label(language))
                                                     .size(12.0)
-                                                    .color(MUTED),
+                                                    .color(palette.muted),
                                             );
                                         },
                                     );
-                                    ui.add_space(12.0);
-                                    if ui
-                                        .add_enabled(self.pending.is_none(), Button::new("Выйти"))
-                                        .clicked()
-                                    {
-                                        self.login_input = Zeroizing::default();
-                                        self.change_session(Command::SignOut);
+                                    if !compact {
+                                        ui.add_space(12.0);
+                                        self.session_controls(ui, user, update, today);
                                     }
-                                    if user.role == Role::Lead
-                                        && ui
-                                            .add_enabled(
-                                                self.pending.is_none(),
-                                                Button::new("Пользователи"),
-                                            )
-                                            .clicked()
-                                    {
-                                        self.error = None;
-                                        self.manage_users = true;
-                                        self.account_draft = None;
-                                    }
-                                    if ui.button("Календарь").clicked() {
-                                        self.open_calendar(today);
-                                    }
-                                    if ui.button("Обновить").clicked() {
-                                        let _ = self.commands.send(Command::Refresh);
-                                    }
-                                    let (label, color) = if update
-                                        .is_some_and(|update| update.sync_error.is_none())
-                                    {
-                                        ("Общая папка доступна", GREEN)
-                                    } else {
-                                        ("Нет связи с доской", RED)
-                                    };
-                                    ui.label(
-                                        RichText::new(if compact { "●" } else { label })
-                                            .size(12.0)
-                                            .color(color),
-                                    )
-                                    .on_hover_text(label);
                                 }
                             },
                         );
                     },
                 );
+                if compact && let Some(user) = user {
+                    ui.horizontal_wrapped(|ui| self.session_controls(ui, user, update, today));
+                }
             });
+    }
+
+    fn session_controls(
+        &mut self,
+        ui: &mut Ui,
+        user: &User,
+        update: Option<&Update>,
+        today: NaiveDate,
+    ) {
+        let language = self.preferences.language;
+        let tr = |key: Text| key.get(language);
+        let palette = self.preferences.theme.palette();
+
+        if ui
+            .add_enabled(self.pending.is_none(), Button::new(tr(Text::SignOut)))
+            .clicked()
+        {
+            self.login_input = Zeroizing::default();
+            self.change_session(Command::SignOut);
+        }
+        if user.role == Role::Lead
+            && ui
+                .add_enabled(self.pending.is_none(), Button::new(tr(Text::Users)))
+                .clicked()
+        {
+            self.error = None;
+            self.manage_users = true;
+            self.account_draft = None;
+        }
+        if ui.button(tr(Text::Calendar)).clicked() {
+            self.open_calendar(today);
+        }
+        if ui.button(tr(Text::Refresh)).clicked() {
+            let _ = self.commands.send(Command::Refresh);
+        }
+        let (label, color) = if update.is_some_and(|update| update.sync_error.is_none()) {
+            (tr(Text::Connected), palette.success)
+        } else {
+            (tr(Text::Disconnected), palette.danger)
+        };
+        ui.label(RichText::new(label).size(12.0).color(color))
+            .on_hover_text(label);
     }
 
     fn upcoming_widget(
@@ -433,18 +446,21 @@ impl App {
         today: NaiveDate,
         width: f32,
     ) {
+        let language = self.preferences.language;
+        let tr = |key: Text| key.get(language);
+        let palette = self.preferences.theme.palette();
         ui.allocate_ui_with_layout(
             egui::vec2(width, 59.0),
             Layout::top_down(Align::Min),
             |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(RichText::new("Ближайшие события").size(12.0).strong());
+                ui.label(RichText::new(tr(Text::Upcoming)).size(12.0).strong());
                 let events = calendar::upcoming(board, user, today);
                 if events.is_empty() {
                     ui.label(
-                        RichText::new("Ближайших событий нет")
+                        RichText::new(tr(Text::NoUpcoming))
                             .size(12.0)
-                            .color(MUTED),
+                            .color(palette.muted),
                     );
                     return;
                 }
@@ -455,7 +471,7 @@ impl App {
                     .show_rows(ui, 17.0, events.len(), |ui, range| {
                         for event in &events[range] {
                             let background = if event.date == today {
-                                calendar::TODAY_BACKGROUND
+                                palette.today
                             } else {
                                 Color32::TRANSPARENT
                             };
@@ -466,8 +482,9 @@ impl App {
                                 .show(ui, |ui| {
                                     ui.set_min_size(egui::vec2(ui.available_width(), 17.0));
                                     ui.horizontal(|ui| {
-                                        let date = calendar::display_date(event.date);
-                                        let remaining = calendar::remaining(event.date, today);
+                                        let date = calendar::display_date(event.date, language);
+                                        let remaining =
+                                            calendar::remaining(event.date, today, language);
                                         let (summary, title) = match event.kind {
                                             EventKind::Task(task) => (
                                                 format!("{date} · {remaining}"),
@@ -481,15 +498,19 @@ impl App {
                                                 reminder.text.clone(),
                                             ),
                                         };
-                                        ui.label(
-                                            RichText::new(summary).size(11.0).color(
-                                                if event.date < today { RED } else { MUTED },
-                                            ),
-                                        );
+                                        ui.label(RichText::new(summary).size(11.0).color(
+                                            if event.date < today {
+                                                palette.danger
+                                            } else {
+                                                palette.muted
+                                            },
+                                        ));
                                         if ui
                                             .add(
                                                 egui::Label::new(
-                                                    RichText::new(&title).size(12.0).color(ACCENT),
+                                                    RichText::new(&title)
+                                                        .size(12.0)
+                                                        .color(palette.accent),
                                                 )
                                                 .truncate()
                                                 .sense(Sense::click()),
@@ -512,33 +533,76 @@ impl App {
         );
     }
 
-    fn info_button(&mut self, ui: &mut Ui) {
+    fn settings_button(&mut self, ui: &mut Ui) {
+        let language = self.preferences.language;
+        let tr = |key: Text| key.get(language);
+        let palette = self.preferences.theme.palette();
         if ui
             .add_sized(
-                [22.0, 22.0],
-                Button::new(RichText::new("i").strong())
-                    .corner_radius(11)
-                    .stroke(Stroke::new(1.0_f32, BORDER)),
+                [26.0, 26.0],
+                Button::new(RichText::new("⚙").size(17.0))
+                    .corner_radius(7)
+                    .stroke(Stroke::new(1.0_f32, palette.border)),
             )
-            .on_hover_text("О создателе")
+            .on_hover_text(tr(Text::Settings))
             .clicked()
         {
-            self.info_open = true;
+            self.settings_open = true;
         }
     }
 
-    fn info_modal(&mut self, ctx: &Context) {
-        let response = modal("creator-info").show(ctx, |ui| {
-            ui.heading("О создателе");
-            ui.label("Создано SSAVV13(Anton Bogolyubov)");
+    fn settings_modal(&mut self, ctx: &Context) {
+        let language = self.preferences.language;
+        let tr = |key: Text| key.get(language);
+        let palette = self.preferences.theme.palette();
+        let mut preferences = self.preferences;
+        let response = modal(ctx, "settings").show(ctx, |ui| {
+            ui.set_min_width(310.0);
+            ui.heading(tr(Text::Settings));
+            ui.add_space(6.0);
+            ui.strong(tr(Text::Theme));
+            ui.horizontal_wrapped(|ui| {
+                for theme in Theme::ALL {
+                    ui.selectable_value(&mut preferences.theme, theme, theme.name(language));
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.strong(tr(Text::Language));
+            ComboBox::from_id_salt("app-language")
+                .selected_text(preferences.language.name())
+                .show_ui(ui, |ui| {
+                    for choice in Language::ALL {
+                        ui.selectable_value(&mut preferences.language, choice, choice.name());
+                    }
+                });
+            if let Some(error) = &self.settings_error {
+                ui.label(RichText::new(error.localized(language)).color(palette.danger));
+            }
+
+            ui.separator();
+            ui.strong(tr(Text::Creator));
+            ui.label(tr(Text::CreatedBy));
             ui.hyperlink_to(
-                "Проект на GitHub",
+                tr(Text::ProjectGitHub),
                 "https://github.com/SSAW13/local-kanban/tree/master",
             );
-            ui.button("Закрыть").clicked()
+            ui.button(tr(Text::Close)).clicked()
         });
+        if self.preferences != preferences {
+            self.preferences = preferences;
+            preferences.install(ctx);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                Text::AppTitle.get(preferences.language).to_owned(),
+            ));
+            self.settings_error = preferences
+                .save()
+                .err()
+                .map(|error| Text::PrefsSave.with(&[&error]));
+            ctx.request_repaint();
+        }
         if response.inner || response.should_close() {
-            self.info_open = false;
+            self.settings_open = false;
         }
     }
 
@@ -558,13 +622,12 @@ impl App {
     }
 
     fn calendar_modal(&mut self, ctx: &Context, update: &Update, actor: &User, today: NaiveDate) {
+        let language = self.preferences.language;
+        let tr = |key: Text| key.get(language);
         let busy = self.pending.is_some();
         let can_save = !busy && update.sync_error.is_none();
-        let users = update
-            .users
-            .as_ref()
-            .expect("Список пользователей загружен");
-        let response = modal("team-calendar").show(ctx, |ui| {
+        let users = update.users.as_ref().expect("User list is loaded");
+        let response = modal(ctx, "team-calendar").show(ctx, |ui| {
             ui.set_width(486.0);
             let selection = ScrollArea::vertical()
                 .id_salt("calendar-body")
@@ -576,7 +639,9 @@ impl App {
                 })
                 .inner;
             self.message(ui, update);
-            let close = ui.add_enabled(!busy, Button::new("Закрыть")).clicked();
+            let close = ui
+                .add_enabled(!busy, Button::new(tr(Text::Close)))
+                .clicked();
             (selection, close)
         });
         let close = response.should_close();
@@ -610,27 +675,29 @@ impl App {
         actor: &User,
         now: DateTime<Local>,
     ) {
+        let language = self.preferences.language;
+        let tr = |key: Text| key.get(language);
+        let palette = self.preferences.theme.palette();
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(RichText::new("Доска команды").size(34.0).strong());
+                ui.label(RichText::new(tr(Text::TeamBoard)).size(34.0).strong());
                 let active = board
                     .tasks
                     .values()
                     .filter(|task| matches!(task.status, Status::Doing | Status::Review))
                     .count();
                 ui.label(
-                    RichText::new(format!(
-                        "Всего задач: {}   ·   В работе и на проверке: {active}",
-                        board.tasks.len()
-                    ))
+                    RichText::new(
+                        Text::TaskTotals.format(language, &[&board.tasks.len(), &active]),
+                    )
                     .size(14.0)
-                    .color(MUTED),
+                    .color(palette.muted),
                 );
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if actor.role == Role::Lead
                     && ui
-                        .add_enabled(self.pending.is_none(), primary("+ Новая задача"))
+                        .add_enabled(self.pending.is_none(), primary(palette, tr(Text::AddTask)))
                         .clicked()
                 {
                     self.create = true;
@@ -641,19 +708,19 @@ impl App {
         if let Some((id, reminder)) = calendar::next_due(board, &actor.id, now.timestamp()) {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new(format!("Напоминание · {}", reminder.text))
+                    RichText::new(Text::ReminderAlert.format(language, &[&reminder.text]))
                         .strong()
-                        .color(ACCENT),
+                        .color(palette.accent),
                 );
                 if let Some(time) = calendar::local_time(reminder.at)
-                    && ui.link("Открыть в календаре").clicked()
+                    && ui.link(tr(Text::InCalendar)).clicked()
                 {
                     self.open_calendar(time.date_naive());
                 }
                 if ui
                     .add_enabled(
                         self.pending.is_none() && update.sync_error.is_none(),
-                        Button::new("Готово"),
+                        Button::new(tr(Text::Acknowledge)),
                     )
                     .clicked()
                 {
@@ -665,21 +732,21 @@ impl App {
         ui.horizontal(|ui| {
             ui.add(
                 TextEdit::singleline(&mut self.search)
-                    .hint_text("Поиск по задаче или исполнителю")
+                    .hint_text(tr(Text::TaskSearch))
                     .desired_width(280.0),
             );
-            ui.selectable_value(&mut self.mine, false, "Все задачи");
-            ui.selectable_value(&mut self.mine, true, "Мои задачи");
+            ui.selectable_value(&mut self.mine, false, tr(Text::AllTasks));
+            ui.selectable_value(&mut self.mine, true, tr(Text::MyTasks));
         });
         if let Some(error) = update.sync_error.as_ref().or(self.error.as_ref()) {
-            ui.label(RichText::new(error).color(RED));
+            ui.label(RichText::new(error.localized(language)).color(palette.danger));
         }
         ui.add_space(9.0);
 
         let users = update
             .users
             .as_ref()
-            .expect("Доска открыта для известного пользователя");
+            .expect("The active user has a loaded board");
         let search = self.search.trim().to_lowercase();
         let matches = |task: &Task| {
             (!self.mine || task.assignee.as_deref() == Some(&actor.id))
@@ -687,7 +754,9 @@ impl App {
                     || task.title.to_lowercase().contains(&search)
                     || task.description.to_lowercase().contains(&search)
                     || format!("#{}", task.id).contains(&search)
-                    || assignee_name(task, update).to_lowercase().contains(&search))
+                    || assignee_name(task, update, language)
+                        .to_lowercase()
+                        .contains(&search))
         };
         let mut visible: [Vec<&Task>; 5] = Default::default();
         for task in board.tasks.values().rev().filter(|task| matches(task)) {
@@ -715,18 +784,25 @@ impl App {
                         });
                         let area = Frame::new()
                             .fill(if accepts {
-                                Color32::from_rgb(232, 227, 251)
+                                palette.selection
                             } else {
-                                BACKGROUND
+                                palette.background
                             })
-                            .stroke(Stroke::new(1.0_f32, if accepts { ACCENT } else { BORDER }))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if accepts {
+                                    palette.accent
+                                } else {
+                                    palette.border
+                                },
+                            ))
                             .corner_radius(12)
                             .inner_margin(10)
                             .show(ui, |ui| {
                                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                                     ui.set_width(column_width - 22.0);
                                     ui.set_min_height(paint_height - 22.0);
-                                    let (tint, ink) = status_colors(status);
+                                    let (tint, ink) = palette.status(status);
                                     Frame::new()
                                         .fill(tint)
                                         .inner_margin(Margin::symmetric(8, 8))
@@ -735,7 +811,7 @@ impl App {
                                             ui.set_width(column_width - 38.0);
                                             ui.horizontal(|ui| {
                                                 ui.label(
-                                                    RichText::new(status.label())
+                                                    RichText::new(status.label(language))
                                                         .color(ink)
                                                         .strong()
                                                         .size(13.0),
@@ -758,7 +834,9 @@ impl App {
                                     if visible[i].is_empty() {
                                         ui.add_space(7.0);
                                         ui.label(
-                                            RichText::new("Нет задач").size(13.0).color(MUTED),
+                                            RichText::new(tr(Text::NoTasks))
+                                                .size(13.0)
+                                                .color(palette.muted),
                                         );
                                     }
                                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -795,19 +873,22 @@ impl App {
     }
 
     fn create_modal(&mut self, ctx: &Context, update: &Update, actor: &User) {
+        let language = self.preferences.language;
+        let tr = |key: Text| key.get(language);
+        let palette = self.preferences.theme.palette();
         let busy = self.pending.is_some();
         let can_save = !busy && actor.role == Role::Lead && update.sync_error.is_none();
-        let response = modal("new-task").show(ctx, |ui| {
+        let response = modal(ctx, "new-task").show(ctx, |ui| {
             ui.set_width(480.0);
-            ui.label(RichText::new("Новая задача").size(24.0).strong());
-            ui.label("Название");
+            ui.label(RichText::new(tr(Text::NewTask)).size(24.0).strong());
+            ui.label(tr(Text::Title));
             ui.add_enabled(
                 !busy,
                 TextEdit::singleline(&mut self.draft.title)
                     .char_limit(140)
                     .desired_width(f32::INFINITY),
             );
-            ui.label("Описание");
+            ui.label(tr(Text::Description));
             ui.add_enabled(
                 !busy,
                 TextEdit::multiline(&mut self.draft.description)
@@ -815,11 +896,8 @@ impl App {
                     .desired_rows(5)
                     .desired_width(f32::INFINITY),
             );
-            ui.label("Исполнитель");
-            let users = update
-                .users
-                .as_ref()
-                .expect("Список пользователей загружен");
+            ui.label(tr(Text::Assignee));
+            let users = update.users.as_ref().expect("User list is loaded");
             ui.add_enabled_ui(!busy, |ui| {
                 ComboBox::from_id_salt("create-assignee")
                     .width(240.0)
@@ -828,10 +906,10 @@ impl App {
                             .assignee
                             .as_ref()
                             .map(|login| user_name(login, users))
-                            .unwrap_or("Без исполнителя"),
+                            .unwrap_or(tr(Text::Unassigned)),
                     )
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.draft.assignee, None, "Без исполнителя");
+                        ui.selectable_value(&mut self.draft.assignee, None, tr(Text::Unassigned));
                         for user in users.values() {
                             ui.selectable_value(
                                 &mut self.draft.assignee,
@@ -841,17 +919,17 @@ impl App {
                         }
                     });
             });
-            ui.label("Срок исполнения (необязательно)");
+            ui.label(tr(Text::OptionalDeadline));
             ui.add_enabled(
                 !busy,
                 TextEdit::singleline(&mut self.draft.deadline)
                     .char_limit(10)
-                    .hint_text("ДД.ММ.ГГГГ")
+                    .hint_text(tr(Text::DateHint))
                     .desired_width(145.0),
             );
-            let deadline = calendar::parse_deadline(&self.draft.deadline);
-            if let Err(error) = deadline {
-                ui.label(RichText::new(error).color(RED));
+            let deadline = calendar::parse_deadline(&self.draft.deadline, language);
+            if let Err(error) = &deadline {
+                ui.label(RichText::new(error.localized(language)).color(palette.danger));
             }
             let status = if self.draft.assignee.is_some() {
                 Status::Assigned
@@ -859,16 +937,16 @@ impl App {
                 Status::Idea
             };
             ui.label(
-                RichText::new(format!("Колонка после создания: «{}»", status.label()))
+                RichText::new(Text::InitialColumn.format(language, &[&status.label(language)]))
                     .size(13.0)
-                    .color(MUTED),
+                    .color(palette.muted),
             );
             self.message(ui, update);
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
                         can_save && !self.draft.title.trim().is_empty() && deadline.is_ok(),
-                        primary("Создать задачу"),
+                        primary(palette, tr(Text::CreateTask)),
                     )
                     .clicked()
                     && let Ok(deadline) = deadline
@@ -883,7 +961,8 @@ impl App {
                         AfterSave::Create,
                     );
                 }
-                ui.add_enabled(!busy, Button::new("Закрыть")).clicked()
+                ui.add_enabled(!busy, Button::new(tr(Text::Close)))
+                    .clicked()
             })
             .inner
         });
@@ -894,31 +973,38 @@ impl App {
     }
 
     fn task_modal(&mut self, ctx: &Context, task: &Task, update: &Update, actor: &User) {
+        let language = self.preferences.language;
+        let tr = |key: Text| key.get(language);
+        let palette = self.preferences.theme.palette();
         let busy = self.pending.is_some();
         let can_save = !busy && update.sync_error.is_none();
-        let users = update
-            .users
-            .as_ref()
-            .expect("Список пользователей загружен");
-        let response = modal("task-details").show(ctx, |ui| {
+        let users = update.users.as_ref().expect("User list is loaded");
+        let response = modal(ctx, "task-details").show(ctx, |ui| {
             ui.set_width(525.0);
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!("#{:03}", task.id))
                         .strong()
-                        .color(ACCENT),
+                        .color(palette.accent),
                 );
                 ui.label(
-                    RichText::new(task.status.label())
+                    RichText::new(task.status.label(language))
                         .strong()
-                        .color(status_colors(task.status).1),
+                        .color(palette.status(task.status).1),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(date(task.time)).color(MUTED).size(12.0));
+                    ui.label(
+                        RichText::new(date(task.time, language))
+                            .color(palette.muted)
+                            .size(12.0),
+                    );
                 });
             });
             ui.label(RichText::new(&task.title).size(23.0).strong());
-            ui.label(RichText::new(format!("Автор: {}", task.author)).color(MUTED));
+            ui.label(
+                RichText::new(Text::TaskAuthor.format(language, &[&task.author]))
+                    .color(palette.muted),
+            );
             if !task.description.is_empty() {
                 ScrollArea::vertical()
                     .id_salt("description")
@@ -931,18 +1017,18 @@ impl App {
             self.task_deadline(ui, task, actor, can_save);
             let mut destination = None;
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Исполнитель").strong());
+                ui.label(RichText::new(tr(Text::Assignee)).strong());
                 let eligible: Vec<_> = users
                     .values()
                     .filter(|candidate| task.can_assign(actor, candidate, users))
                     .collect();
                 if eligible.is_empty() {
-                    ui.label(assignee_name(task, update));
+                    ui.label(assignee_name(task, update, language));
                 } else {
                     ui.add_enabled_ui(can_save, |ui| {
                         ComboBox::from_id_salt(("assign", task.id))
                             .width(150.0)
-                            .selected_text(assignee_name(task, update))
+                            .selected_text(assignee_name(task, update, language))
                             .show_ui(ui, |ui| {
                                 for candidate in eligible {
                                     if ui.selectable_label(false, &candidate.name).clicked() {
@@ -963,7 +1049,10 @@ impl App {
                     .filter_map(|delta| task.status.neighbor(delta))
                     .filter(|&to| task.can_move(actor, to));
                 for to in destinations {
-                    if ui.add_enabled(can_save, Button::new(to.label())).clicked() {
+                    if ui
+                        .add_enabled(can_save, Button::new(to.label(language)))
+                        .clicked()
+                    {
                         destination = Some(Action::Move {
                             task: task.id,
                             revision: task.revision,
@@ -977,12 +1066,12 @@ impl App {
             }
             ui.separator();
             ui.label(
-                RichText::new(format!("Комментарии ({})", task.comments.len()))
+                RichText::new(Text::Comments.format(language, &[&task.comments.len()]))
                     .size(16.0)
                     .strong(),
             );
             if task.comments.is_empty() {
-                ui.label(RichText::new("Комментариев пока нет").color(MUTED));
+                ui.label(RichText::new(tr(Text::NoComments)).color(palette.muted));
             } else {
                 let limit = (ctx.content_rect().height() - 510.0).clamp(75.0, 200.0);
                 ScrollArea::vertical()
@@ -993,7 +1082,11 @@ impl App {
                         for comment in &task.comments {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(&comment.author).strong());
-                                ui.label(RichText::new(date(comment.time)).color(MUTED).size(12.0));
+                                ui.label(
+                                    RichText::new(date(comment.time, language))
+                                        .color(palette.muted)
+                                        .size(12.0),
+                                );
                             });
                             ui.add(egui::Label::new(&comment.text).selectable(true).wrap());
                             ui.add_space(5.0);
@@ -1006,14 +1099,14 @@ impl App {
                     .char_limit(4000)
                     .desired_width(f32::INFINITY)
                     .desired_rows(2)
-                    .hint_text("Написать комментарий"),
+                    .hint_text(tr(Text::WriteComment)),
             );
             self.message(ui, update);
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
                         can_save && !self.comment.trim().is_empty(),
-                        primary("Добавить комментарий"),
+                        primary(palette, tr(Text::AddComment)),
                     )
                     .clicked()
                 {
@@ -1025,7 +1118,8 @@ impl App {
                         AfterSave::Comment,
                     );
                 }
-                ui.add_enabled(!busy, Button::new("Закрыть")).clicked()
+                ui.add_enabled(!busy, Button::new(tr(Text::Close)))
+                    .clicked()
             })
             .inner
         });
@@ -1037,9 +1131,12 @@ impl App {
     }
 
     fn task_deadline(&mut self, ui: &mut Ui, task: &Task, actor: &User, can_save: bool) {
+        let language = self.preferences.language;
+        let tr = |key: Text| key.get(language);
+        let palette = self.preferences.theme.palette();
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Срок исполнения");
+            ui.strong(tr(Text::Deadline));
             if actor.role == Role::Lead
                 && let Some(draft) = &mut self.deadline
             {
@@ -1047,12 +1144,15 @@ impl App {
                     can_save,
                     TextEdit::singleline(&mut draft.date)
                         .char_limit(10)
-                        .hint_text("ДД.ММ.ГГГГ")
+                        .hint_text(tr(Text::DateHint))
                         .desired_width(145.0),
                 );
-                let deadline = calendar::parse_deadline(&draft.date);
+                let deadline = calendar::parse_deadline(&draft.date, language);
                 if ui
-                    .add_enabled(can_save && deadline.is_ok(), Button::new("Сохранить срок"))
+                    .add_enabled(
+                        can_save && deadline.is_ok(),
+                        Button::new(tr(Text::SaveDeadline)),
+                    )
                     .clicked()
                     && let Ok(deadline) = deadline
                 {
@@ -1062,32 +1162,37 @@ impl App {
                         deadline,
                     });
                 }
-                if ui.add_enabled(can_save, Button::new("Отмена")).clicked() {
+                if ui
+                    .add_enabled(can_save, Button::new(tr(Text::Cancel)))
+                    .clicked()
+                {
                     self.deadline = None;
                     self.error = None;
                 }
                 match deadline {
                     Err(error) => {
-                        ui.label(RichText::new(error).color(RED));
+                        ui.label(RichText::new(error.localized(language)).color(palette.danger));
                     }
                     Ok(_) => {
-                        ui.label(RichText::new("Пустое поле убирает срок").weak());
+                        ui.label(RichText::new(tr(Text::EmptyDeadline)).weak());
                     }
                 }
             } else {
                 ui.label(
                     task.deadline
-                        .map(calendar::display_date)
-                        .unwrap_or_else(|| "Не указан".into()),
+                        .map(|date| calendar::display_date(date, language))
+                        .unwrap_or_else(|| tr(Text::Unset).into()),
                 );
                 if actor.role == Role::Lead
-                    && ui.add_enabled(can_save, Button::new("Изменить")).clicked()
+                    && ui
+                        .add_enabled(can_save, Button::new(tr(Text::Edit)))
+                        .clicked()
                 {
                     self.deadline = Some(DeadlineDraft {
                         revision: task.revision,
                         date: task
                             .deadline
-                            .map(calendar::display_date)
+                            .map(|date| calendar::display_date(date, language))
                             .unwrap_or_default(),
                     });
                 }
@@ -1099,14 +1204,17 @@ impl App {
     }
 
     fn users_modal(&mut self, ctx: &Context, update: &Update) {
+        let language = self.preferences.language;
+        let tr = |key: Text| key.get(language);
+        let palette = self.preferences.theme.palette();
         let (Ok(users), Some(revision)) = (&update.users, update.accounts_revision) else {
             return;
         };
-        let response = modal("manage-users").show(ctx, |ui| {
+        let response = modal(ctx, "manage-users").show(ctx, |ui| {
             ui.set_width(465.0);
-            ui.heading("Пользователи");
+            ui.heading(tr(Text::Users));
             if let Some(draft) = &mut self.account_draft {
-                ui.label("Имя");
+                ui.label(tr(Text::Name));
                 ui.add_enabled(
                     !self.account_pending,
                     TextEdit::singleline(&mut draft.name)
@@ -1115,18 +1223,18 @@ impl App {
                 );
                 ui.add_enabled_ui(!self.account_pending, |ui| {
                     ComboBox::from_id_salt("manage-user-role")
-                        .selected_text(draft.role.label())
+                        .selected_text(draft.role.label(language))
                         .show_ui(ui, |ui| {
                             for role in [Role::Lead, Role::Assistant, Role::Developer] {
-                                ui.selectable_value(&mut draft.role, role, role.label());
+                                ui.selectable_value(&mut draft.role, role, role.label(language));
                             }
                         });
                 });
-                ui.label("Новый секретный логин");
+                ui.label(tr(Text::NewLogin));
                 let hint = if draft.id.is_some() {
-                    "Оставьте пустым, чтобы сохранить текущий"
+                    tr(Text::EmptyLogin)
                 } else {
-                    "Введите секретный логин"
+                    tr(Text::EnterLogin)
                 };
                 let login_input = ui.add_enabled(
                     !self.account_pending,
@@ -1137,7 +1245,7 @@ impl App {
                 );
                 clear_login_history(ui, login_input.id);
                 if ui
-                    .add_enabled(!self.account_pending, Button::new("Сгенерировать"))
+                    .add_enabled(!self.account_pending, Button::new(tr(Text::Generate)))
                     .clicked()
                 {
                     draft.login = random_login();
@@ -1147,7 +1255,7 @@ impl App {
                         !self.account_pending,
                         egui::Checkbox::new(
                             &mut draft.confirm_remove,
-                            "Удалить эту учётную запись",
+                            tr(Text::ConfirmAccountDeletion),
                         ),
                     );
                 }
@@ -1163,7 +1271,7 @@ impl App {
                             if ui
                                 .add_enabled(
                                     !stale && !self.account_pending,
-                                    Button::new("Удалить"),
+                                    Button::new(tr(Text::Delete)),
                                 )
                                 .clicked()
                                 && let Some(id) = &draft.id
@@ -1171,7 +1279,7 @@ impl App {
                                 command = Some(EditAccount::Remove(id.clone()));
                             }
                         } else if ui
-                            .add_enabled(!stale && ready, primary("Сохранить"))
+                            .add_enabled(!stale && ready, primary(palette, tr(Text::Save)))
                             .clicked()
                         {
                             command = Some(EditAccount::Save {
@@ -1181,14 +1289,12 @@ impl App {
                                 login: Zeroizing::new(draft.login.to_string()),
                             });
                         }
-                        ui.add_enabled(!self.account_pending, Button::new("Назад"))
+                        ui.add_enabled(!self.account_pending, Button::new(tr(Text::Back)))
                             .clicked()
                     })
                     .inner;
                 if stale {
-                    ui.label(
-                        RichText::new("Список изменился. Откройте пользователя заново.").color(RED),
-                    );
+                    ui.label(RichText::new(tr(Text::StaleUserEditor)).color(palette.danger));
                 }
                 if let Some(command) = command {
                     self.error = None;
@@ -1197,9 +1303,7 @@ impl App {
                         .send(Command::EditAccount(draft.revision, command))
                         .is_ok();
                     if !self.account_pending {
-                        self.error = Some(
-                            "Не удалось отправить изменение. Перезапустите приложение.".into(),
-                        );
+                        self.error = Some(Text::ChangeSendFailed.into());
                     }
                 }
                 if cancel {
@@ -1224,14 +1328,14 @@ impl App {
                                     confirm_remove: false,
                                 });
                             }
-                            ui.label(user.role.label());
+                            ui.label(user.role.label(language));
                             if update.users_without_login.contains(&user.id) {
-                                ui.label(RichText::new("Логин не задан").color(MUTED));
+                                ui.label(RichText::new(tr(Text::NoLogin)).color(palette.muted));
                             }
                         });
                     }
                 });
-                if ui.button("Добавить пользователя").clicked() {
+                if ui.button(tr(Text::AddUser)).clicked() {
                     self.account_draft = Some(AccountDraft {
                         revision,
                         id: None,
@@ -1243,12 +1347,12 @@ impl App {
                 }
             }
             if let Some(error) = &self.error {
-                ui.label(RichText::new(error).color(RED));
+                ui.label(RichText::new(error.localized(language)).color(palette.danger));
             }
             if self.account_pending {
-                ui.label("Сохранение…");
+                ui.label(tr(Text::Saving));
             }
-            ui.add_enabled(!self.account_pending, Button::new("Закрыть"))
+            ui.add_enabled(!self.account_pending, Button::new(tr(Text::Close)))
                 .clicked()
         });
         if !self.account_pending && (response.inner || response.should_close()) {
@@ -1259,17 +1363,21 @@ impl App {
     }
 
     fn message(&self, ui: &mut Ui, update: &Update) {
+        let language = self.preferences.language;
+        let tr = |key: Text| key.get(language);
+        let palette = self.preferences.theme.palette();
         if let Some(text) = self.error.as_ref().or(update.sync_error.as_ref()) {
-            ui.label(RichText::new(text).color(RED));
+            ui.label(RichText::new(text.localized(language)).color(palette.danger));
         }
         if self.pending.is_some() {
-            ui.label(RichText::new("Сохранение…").color(MUTED));
+            ui.label(RichText::new(tr(Text::Saving)).color(palette.muted));
         }
     }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        let palette = self.preferences.theme.palette();
         self.receive();
         let now = Local::now();
         let today = now.date_naive();
@@ -1281,7 +1389,7 @@ impl eframe::App for App {
             update.users.as_ref().ok()?.get(update.account.as_deref()?)
         });
         egui::TopBottomPanel::top("header")
-            .frame(Frame::new().fill(WHITE))
+            .frame(Frame::new().fill(palette.surface))
             .show(ctx, |ui| {
                 self.header(ui, actor, latest.as_ref(), today);
             });
@@ -1289,7 +1397,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(BACKGROUND)
+                    .fill(palette.background)
                     .inner_margin(Margin::symmetric(24, 20)),
             )
             .show(ctx, |ui| {
@@ -1299,8 +1407,8 @@ impl eframe::App for App {
                     self.sign_in_form(ui, latest.as_ref());
                 }
             });
-        if self.info_open {
-            self.info_modal(ctx);
+        if self.settings_open {
+            self.settings_modal(ctx);
         } else if let (Some(update), Some(actor)) = (&latest, actor) {
             if self.calendar.is_some() {
                 self.calendar_modal(ctx, update, actor, today);
@@ -1327,27 +1435,28 @@ fn clear_login_history(ui: &Ui, id: Id) {
     }
 }
 
-fn modal(id: &'static str) -> Modal {
+fn modal(ctx: &Context, id: &'static str) -> Modal {
+    let palette = Preferences::current(ctx).theme.palette();
     Modal::new(Id::new(id)).frame(
         Frame::new()
-            .fill(WHITE)
+            .fill(palette.surface)
             .corner_radius(14)
             .inner_margin(20)
-            .stroke(Stroke::new(1.0_f32, BORDER)),
+            .stroke(Stroke::new(1.0_f32, palette.border)),
     )
 }
 
-fn primary(label: &str) -> Button<'_> {
-    Button::new(RichText::new(label).color(WHITE).strong())
-        .fill(ACCENT)
+fn primary(palette: Palette, label: &str) -> Button<'_> {
+    Button::new(RichText::new(label).color(palette.on_accent).strong())
+        .fill(palette.accent)
         .corner_radius(7)
 }
 
-fn date(timestamp: i64) -> String {
+fn date(timestamp: i64, language: Language) -> String {
     DateTime::from_timestamp(timestamp, 0)
         .map(|utc| {
             utc.with_timezone(&Local)
-                .format("%d.%m.%Y %H:%M")
+                .format(&format!("{} %H:%M", language.date_format()))
                 .to_string()
         })
         .unwrap_or_default()
@@ -1357,33 +1466,12 @@ fn user_name<'a>(login: &'a str, users: &'a std::collections::BTreeMap<String, U
     users.get(login).map_or(login, |user| user.name.as_str())
 }
 
-fn assignee_name<'a>(task: &'a Task, update: &'a Update) -> &'a str {
+fn assignee_name<'a>(task: &'a Task, update: &'a Update, language: Language) -> &'a str {
+    let tr = |key: Text| key.get(language);
     task.assignee
         .as_deref()
-        .map(|login| {
-            user_name(
-                login,
-                update
-                    .users
-                    .as_ref()
-                    .expect("Список пользователей загружен"),
-            )
-        })
-        .unwrap_or("Без исполнителя")
-}
-
-fn status_colors(status: Status) -> (Color32, Color32) {
-    let (background, foreground) = match status {
-        Status::Idea => ([231, 231, 242], [76, 69, 111]),
-        Status::Assigned => ([225, 235, 253], [38, 76, 150]),
-        Status::Doing => ([255, 239, 214], [118, 73, 20]),
-        Status::Review => ([239, 228, 254], [100, 55, 153]),
-        Status::Done => ([222, 244, 231], [29, 108, 68]),
-    };
-    (
-        Color32::from_rgb(background[0], background[1], background[2]),
-        Color32::from_rgb(foreground[0], foreground[1], foreground[2]),
-    )
+        .map(|login| user_name(login, update.users.as_ref().expect("User list is loaded")))
+        .unwrap_or(tr(Text::Unassigned))
 }
 
 fn card(
@@ -1393,9 +1481,12 @@ fn card(
     width: f32,
     draggable: bool,
 ) -> bool {
+    let language = Preferences::current(ui.ctx()).language;
+    let tr = |key: Text| key.get(language);
+    let palette = Preferences::current(ui.ctx()).theme.palette();
     let surface = Frame::new()
-        .fill(WHITE)
-        .stroke(Stroke::new(1.0_f32, BORDER))
+        .fill(palette.surface)
+        .stroke(Stroke::new(1.0_f32, palette.border))
         .corner_radius(8)
         .inner_margin(10)
         .show(ui, |ui| {
@@ -1403,7 +1494,7 @@ fn card(
             ui.label(
                 RichText::new(format!("#{:03}", task.id))
                     .size(11.0)
-                    .color(MUTED)
+                    .color(palette.muted)
                     .strong(),
             );
             ui.add(egui::Label::new(RichText::new(&task.title).size(15.0).strong()).wrap());
@@ -1412,23 +1503,26 @@ fn card(
                     task.assignee
                         .as_deref()
                         .map(|login| user_name(login, users))
-                        .unwrap_or("Без исполнителя"),
+                        .unwrap_or(tr(Text::Unassigned)),
                 )
                 .size(12.0)
-                .color(MUTED),
+                .color(palette.muted),
             );
             if let Some(deadline) = task.deadline {
                 ui.label(
-                    RichText::new(format!("До {}", calendar::display_date(deadline)))
-                        .size(12.0)
-                        .color(MUTED),
+                    RichText::new(
+                        Text::DueBy
+                            .format(language, &[&calendar::display_date(deadline, language)]),
+                    )
+                    .size(12.0)
+                    .color(palette.muted),
                 );
             }
             if !task.comments.is_empty() {
                 ui.label(
-                    RichText::new(format!("Комментариев: {}", task.comments.len()))
+                    RichText::new(Text::CommentCount.format(language, &[&task.comments.len()]))
                         .size(11.0)
-                        .color(MUTED),
+                        .color(palette.muted),
                 );
             }
         })

@@ -3,33 +3,42 @@
 mod accounts;
 mod board;
 mod calendar;
+mod i18n;
+mod preferences;
 mod storage;
 mod ui;
 mod worker;
 
 use eframe::egui::ViewportBuilder;
 
+use crate::{i18n::Text, preferences::Preferences};
+
 fn main() -> eframe::Result {
+    let preferences = Preferences::load();
     let root = std::env::current_exe()
-        .map_err(|error| format!("Не удалось найти папку приложения — {error}"))
+        .map_err(|error| Text::FindExecutable.with(&[&error]))
         .and_then(|exe| {
             exe.parent()
                 .map(ToOwned::to_owned)
-                .ok_or_else(|| "Папка приложения отсутствует.".into())
+                .ok_or_else(|| Text::NoAppFolder.into())
         });
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
+            .with_app_id("kanban-board")
             .with_inner_size([1320.0, 790.0])
             .with_min_inner_size([760.0, 520.0]),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
     eframe::run_native(
-        "Канбан · Доска команды",
+        Text::AppTitle.get(preferences.language),
         options,
         Box::new(move |cc| {
-            ui::configure(&cc.egui_ctx);
-            Ok(Box::new(ui::App::new(cc.egui_ctx.clone(), root)))
+            Ok(Box::new(ui::App::new(
+                cc.egui_ctx.clone(),
+                root,
+                preferences,
+            )))
         }),
     )
 }
