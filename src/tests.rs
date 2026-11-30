@@ -777,35 +777,11 @@ fn calendar_and_validation_are_localized_in_all_four_languages() {
         role: Role::Lead,
     };
     let users = std::collections::BTreeMap::new();
-    for (language, settings_label, calendar_label, month_label, date_format) in [
-        (
-            Language::Russian,
-            "Настройки",
-            "Календарь",
-            "Ноябрь",
-            "30.11.2026",
-        ),
-        (
-            Language::English,
-            "Settings",
-            "Calendar",
-            "November",
-            "30/11/2026",
-        ),
-        (
-            Language::Spanish,
-            "Ajustes",
-            "Calendario",
-            "Noviembre",
-            "30/11/2026",
-        ),
-        (
-            Language::German,
-            "Einstellungen",
-            "Kalender",
-            "November",
-            "30.11.2026",
-        ),
+    for (language, settings_label, month_label, date_format) in [
+        (Language::Russian, "Настройки", "Ноябрь", "30.11.2026"),
+        (Language::English, "Settings", "November", "30/11/2026"),
+        (Language::Spanish, "Ajustes", "Noviembre", "30/11/2026"),
+        (Language::German, "Einstellungen", "November", "30.11.2026"),
     ] {
         let ctx = Context::default();
         Preferences {
@@ -820,7 +796,7 @@ fn calendar_and_validation_are_localized_in_all_four_languages() {
                 calendar.show(ui, &board, &user, &users, date, true);
             });
         });
-        for label in [settings_label, calendar_label, month_label, date_format] {
+        for label in [settings_label, month_label, date_format] {
             assert!(
                 frame.shapes.iter().any(|shape| {
                     matches!(&shape.shape, Shape::Text(text) if text.galley.text().contains(label))

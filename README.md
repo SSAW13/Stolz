@@ -1,83 +1,89 @@
-# Канбан · Доска команды
+[English](README.md) | [Русский](README.ru.md) | [Español](README.es.md) | [Deutsch](README.de.md)
 
-Настольное приложение на Rust с русским интерфейсом. Все участники открывают одну доску из общей папки. Для запуска готовой сборки Rust не нужен.
+# Stolz · Team board
 
-## Установка и запуск
+**Plan your tasks and finish them on time.**
 
-Соберите приложение по инструкции ниже и поместите исполняемый файл в общую папку SMB. На Windows нужен рабочий драйвер OpenGL. На Linux нужны X11 или XWayland, OpenGL и файловая система с межмашинными блокировками и жёсткими ссылками.
+Stolz is a desktop Kanban board for teams. Its name refers to Andrei Stolz from Ivan Goncharov's novel *Oblomov*. His drive is a counterpoint to Oblomov's inertia and inspires the app's focus on planning and following through.
 
-1. Тимлид запускает приложение первым, вводит имя и выбирает секретный логин. Кнопка «Сгенерировать» создаёт случайный логин. Сохраните его перед продолжением. Приложение создаст зашифрованный `users.txt` рядом с исполняемым файлом.
-2. Если `users.txt` отсутствует, а в общей папке остались данные прежней доски, настройка потребует подтвердить удаление всех старых карточек и комментариев. Если файл пользователей повреждён или недоступен для чтения, приложение покажет ошибку.
-3. Тимлид открывает «Пользователи», добавляет участника, выбирает роль и задаёт уникальный секретный логин. Передайте его участнику. Позже в том же окне можно изменить имя, роль или логин и удалить пользователя. После замены логина участник входит с новым значением.
-4. Участники запускают приложение из этой же папки и вводят полученные логины. Отдельного пароля нет. Доска и список пользователей обновляются примерно раз в четыре секунды. Кнопка «Обновить» запрашивает данные сразу.
+Everyone opens the same board from a shared folder. The interface is available in English, Russian, Spanish, and German. A prebuilt copy runs without a Rust installation.
 
-Приложение хэширует секретные логины с солью с помощью Argon2id, а список имён и ролей шифрует с помощью XChaCha20-Poly1305. Сохранённый логин нельзя посмотреть в приложении. Если участник его потерял, тимлид задаёт новый. Для восстановления доступа тимлида нужен его секретный логин или другой тимлид с действующим доступом.
+## Installation and first run
 
-Настройте права на общей папке. Тимлиду нужно право создавать и заменять `users.txt` в корне папки. Остальным участникам нужно чтение `users.txt` и право открывать `kanban.lock` для чтения и записи. Дайте участникам право записывать в `board-data/`, оставив изменение файла пользователей и его удаление за тимлидом. Для первичной настройки тимлиду также нужно право создавать `board-data/` и удалять старый журнал при сбросе.
+Build the app using the instructions below and put the executable in a shared SMB folder. Windows needs a working OpenGL driver. Linux needs X11 or XWayland, OpenGL, and a filesystem that supports file locking across machines and hard links.
 
-### Переход со старой версии
+1. The team lead opens the app first, enters their name, and chooses a secret login. **Generate** creates a random login. Save it before continuing. The app creates an encrypted `users.txt` next to the executable.
+2. If `users.txt` is missing and data from an older board is still in the shared folder, setup asks for confirmation before deleting the old cards and comments. The app displays an error if the user file is damaged or unreadable.
+3. The team lead opens **Users**, adds each team member, selects a role, and sets a unique secret login to share with that person. The same window lets the lead change a name, role, or login, or delete an account. After a login is changed, the user signs in with the new value.
+4. Team members run the app from the same folder and enter the logins they received. There is no separate password. The board and user list update about every four seconds. **Refresh** requests an immediate update.
 
-Закройте старое приложение у всех участников, сохраните резервную копию `users.txt` и `board-data/`, затем замените исполняемый файл. При открытии прежнего текстового `users.txt` новая версия предложит настроить секретный логин тимлида. Если имя совпадает с именем одного прежнего тимлида, его учётная запись сохранится. Карточки, комментарии и привязки к исполнителям сохранятся. После настройки задайте новые секретные логины прежним участникам в разделе «Пользователи».
+The app hashes secret logins with Argon2id and a salt and encrypts names and roles with XChaCha20-Poly1305. The app cannot display a saved login. If a team member loses theirs, the team lead sets a new one. Recovering lead access requires the lead's secret login or another lead with working access.
 
-## Настройки интерфейса
+Set permissions on the shared folder. The team lead needs permission to create and replace `users.txt` in the root of the share. Other team members need read access to `users.txt` and read and write access to `kanban.lock`. Give participants write access to `board-data/` and reserve permission to modify or delete the user file for the lead. During setup, the lead also needs permission to create `board-data/` and remove the old journal when resetting the board.
 
-Кнопка с шестерёнкой открывает настройки на экране входа и на доске. Вверху можно выбрать светлую тему, тёмную или Dracula Edition, затем язык интерфейса. Доступны русский, английский, испанский и немецкий. Тема и язык применяются сразу и сохраняются в профиле текущего пользователя компьютера. Внизу указаны автор приложения и ссылка на GitHub проекта.
+### Upgrading from an older version
 
-## Работа с задачами
+Close the old app on all computers, back up `users.txt` and `board-data/`, then replace the executable. When the new version opens a legacy plain-text `users.txt`, it asks you to set a secret login for the team lead. If the name matches exactly one previous team lead, that account is retained. Cards, comments, and assignee links are preserved. After setup, give existing team members new secret logins in **Users**.
 
-| Действие | Тимлид | Помощник тимлида | Разработчик |
+## Interface settings
+
+The gear button opens settings from the sign-in screen and the board. Choose Light, Dark, or Dracula Edition, then select a language. English, Russian, Spanish, and German are available. Changes apply immediately and are saved in the current computer user's profile. The bottom of the settings window explains the name and lists the creator and the project's GitHub link.
+
+## Working with tasks
+
+| Action | Team lead | Assistant team lead | Developer |
 | --- | --- | --- | --- |
-| Создать карточку | Да | | |
-| Назначить исполнителя | Любой участник | Назначить разработчика свободной идее или передать задачу от одного разработчика другому | |
-| Перенести карточку между соседними рабочими колонками | Да | Да | Только свою |
-| Перевести с проверки в завершённые или вернуть на проверку | Да | Да | |
-| Добавить комментарий | Да | Да | Да |
+| Create a card | Yes | | |
+| Assign a card | Any team member | Assign a developer to an unassigned idea or reassign a card from one developer to another | |
+| Move a card between adjacent working columns | Yes | Yes | Only their own cards |
+| Move a card from review to done or return it to review | Yes | Yes | |
+| Add a comment | Yes | Yes | Yes |
 
-Порядок колонок: **Идеи → Назначена → Взято в работу → На проверке → Задача завершена**. Карточка без исполнителя создаётся в «Идеях». При первом назначении она переходит в «Назначена». Карточки в остальных колонках передвигаются в соседние колонки кнопками внутри карточки или перетаскиванием карточки. Щелчок по карточке открывает её. Название и описание фиксируются при создании, а уточнения добавляются комментариями. Поиск работает по номеру, названию, описанию и исполнителю. Фильтр «Мои задачи» показывает карточки текущего пользователя.
+The columns are **Ideas → Assigned → In progress → In review → Done**. A card created without an assignee starts in **Ideas**. Assigning it for the first time moves it to **Assigned**. Use the buttons inside a card or drag it to an adjacent column to move it through the workflow. Click a card to open it. The title and description are set at creation, and follow-up details go in comments. Search matches the card number, title, description, and assignee. **My tasks** filters the board to cards assigned to the current user.
 
-## Календарь и напоминания
+## Calendar and reminders
 
-Тимлид может указать срок исполнения в формате `ДД.ММ.ГГГГ` при создании задачи или изменить его в карточке. Задачи со сроком появляются в календаре. Виджет «Ближайшие события» рядом с логотипом показывает сроки ваших незавершённых задач, а также личные и общие напоминания, которые вы ещё не отметили как выполненные. События на сегодня выделены бледно-красным. Список прокручивается, а нажатие на событие открывает карточку или нужный день в календаре.
+The team lead can set a due date in `DD/MM/YYYY` format when creating a task or change it in the card. Tasks with due dates appear on the calendar. **Upcoming events**, next to the wordmark, shows deadlines for your unfinished tasks and any personal or shared reminders you have yet to complete. Today's events have a pale red background. Scroll the list to see more, and click an entry to open the card or the relevant calendar day.
 
-Чтобы поставить напоминание, откройте «Календарь», выберите день, укажите местное время и текст. Тимлид и его помощник могут выбрать получателя или поставить напоминание для всех. Разработчик может поставить напоминание себе. В приложении каждый видит свои и общие напоминания. Когда наступит время, напоминание появится на доске. Кнопка «Готово» отмечает напоминание только для текущего пользователя. Личное напоминание может удалить его получатель, а общее может удалить его создатель.
+To set a reminder, open **Calendar**, choose a day, then enter a local time and a note. The team lead and assistant can choose a recipient or create a reminder for everyone. Developers can create reminders for themselves. Each user sees their own and shared reminders. When a reminder is due, it appears on the board. Selecting **Done** marks it for the current user only. The recipient can delete a personal reminder, and the creator can delete a shared reminder.
 
-Обновите приложение у всех участников общей доски перед использованием календаря. Новые записи о сроках и напоминаниях читаются текущей версией.
+Update the app for everyone sharing a board before using the calendar. This version reads journal entries for deadlines and reminders.
 
-## Совместная работа и резервные копии
+## Collaboration and backups
 
-В `board-data` лежит журнал изменений доски. Каждое изменение карточки или напоминания публикуется отдельным JSON-файлом. При записи приложение берёт файловую блокировку, дочитывает журнал и заново проверяет доступ и состояние данных. Если другой участник успел изменить данные карточки, интерфейс покажет конфликт. Откройте обновлённую карточку и повторите нужное действие. Комментарии сохраняются независимо от других изменений карточки.
+`board-data/` holds the board journal. Each card or reminder change is published as a separate JSON file. Before writing, the app acquires a file lock, reads new journal entries, and rechecks access and the current state. If someone else has already changed a card, the interface reports a conflict. Open the updated card and try again. Comments are saved independently of other card changes.
 
-Используйте живую общую папку SMB с работающими блокировками. Офлайн-копии и папки с файловой синхронизацией ведут независимые копии журнала. Для резервной копии сохраните `users.txt` и весь `board-data` после закрытия приложения у всех участников или воспользуйтесь снимком на файловом сервере. Подключённый файловый сервер должен оставаться доступным во время записи.
+Use an active SMB share with working file locks. Offline copies and folders synchronized by a separate file-sync service keep independent copies of the journal. To back up the board, save `users.txt` and all of `board-data/` after everyone closes the app, or take a snapshot on the file server. The server must stay reachable during writes.
 
-Секретный логин даёт доступ от имени владельца. Участники с прямой записью в `board-data` могут вручную изменить или удалить журнал. Доступ к общей папке назначается средствами Windows или файлового сервера.
+A secret login grants access as its owner. Team members with direct write access to `board-data/` can change or delete the journal by hand. Manage shared-folder access through Windows or the file server.
 
-Проверены права ролей, восстановление доски из журнала, конфликт двух изменений и конкурентная запись 64 комментариев четырьмя процессами. Эти проверки выполнялись на локальной файловой системе. Для приёмки на вашем SMB-диске запустите приложение с двух разных компьютеров, одновременно добавьте комментарии к одной карточке и убедитесь, что оба видны после обновления.
+Tests on a local filesystem cover role permissions, board reconstruction, conflicting edits, and four processes saving 64 comments concurrently. To verify your SMB share, run the app from two different computers, add comments to the same card at the same time, and check that both appear after refreshing.
 
-## Сборка из исходников
+## Building from source
 
-Установите Rust 1.89 или новее и выполните команды из корня проекта.
+Install Rust 1.89 or newer and run these commands from the repository root.
 
 ```sh
 cargo build --release --locked
 cargo test --locked
 ```
 
-Готовый файл появится в `target/release` под именем `kanban-board` на Linux или `kanban-board.exe` на Windows. Для установки в общую папку скопируйте туда исполняемый файл. Приложение ищет `users.txt` и `board-data` рядом с исполняемым файлом.
+The executable is written to `target/release` as `kanban-board` on Linux or `kanban-board.exe` on Windows. Copy it to the shared folder to install the app. It looks for `users.txt` and `board-data/` alongside the executable.
 
-Для пробного запуска из корня проекта под Linux после сборки выполните следующие команды.
+To try the Linux build from the repository root, run the following command.
 
 ```sh
 ./target/release/kanban-board
 ```
 
-На Windows запустите `target\release\kanban-board.exe`. Если файла пользователей рядом с программой ещё нет, следуйте шагам первичной настройки.
+On Windows, run `target\release\kanban-board.exe`. Follow the first-run instructions if the user file is missing next to the executable.
 
-После первого получения зависимостей сборка возможна с флагом `--offline`. Само приложение работает с файлами общей папки и не обращается к внешним службам.
+Once dependencies have been downloaded, builds can run with `--offline`. The app works with files in the shared folder and does not contact external services.
 
-## Структура репозитория
+## Repository structure
 
-- `src/` — код приложения и тесты.
-- `Cargo.toml` и `Cargo.lock` — настройки сборки и зафиксированные версии зависимостей.
-- `third-party/` — уведомления и тексты лицензий сторонних компонентов.
+- `src/` contains the app and tests.
+- `Cargo.toml` and `Cargo.lock` define the build and pin dependencies.
+- `third-party/` contains notices and licenses for third-party components.
 
-Git игнорирует `users.txt`, рабочие файлы и журналы общей папки, каталог сборки `target/` и готовые файлы `Kanban.exe` и `kanban-linux` в корне проекта.
+Git ignores `users.txt`, the shared folder's working files and journals, the `target/` build directory, and the prebuilt `Kanban.exe` and `kanban-linux` at the repository root.

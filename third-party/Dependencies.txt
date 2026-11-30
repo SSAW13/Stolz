@@ -85,6 +85,7 @@ memmap2 0.9.12 — MIT OR Apache-2.0
 memoffset 0.9.1 — MIT
 miniz_oxide 0.8.9 — MIT OR Zlib OR Apache-2.0
 miniz_oxide 0.9.1 — MIT OR Zlib OR Apache-2.0
+Montserrat Bold 9.0 — OFL-1.1
 moxcms 0.8.1 — BSD-3-Clause OR Apache-2.0
 nohash-hasher 0.2.0 — Apache-2.0 OR MIT
 num-traits 0.2.19 — MIT OR Apache-2.0

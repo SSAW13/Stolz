@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Datelike, Local, Months, NaiveDate, NaiveTime, TimeZone};
-use eframe::egui::{Button, ComboBox, Grid, RichText, ScrollArea, TextEdit, Ui};
+use eframe::egui::{
+    Button, ComboBox, Frame, Grid, Label, Margin, RichText, ScrollArea, Stroke, TextEdit, Ui,
+};
 
 use crate::{
     board::{Action, Board, Reminder, ReminderRecipient, Result, Status, Task, User},
@@ -33,6 +35,8 @@ const WEEKDAYS: [Text; 7] = [
     Text::Sunday,
 ];
 
+type DatedReminder<'a> = (u64, &'a Reminder, DateTime<Local>);
+
 pub struct Calendar {
     month: NaiveDate,
     selected: NaiveDate,
@@ -42,7 +46,7 @@ pub struct Calendar {
 }
 
 pub enum Selection {
-    OpenTask(u64),
+    OpenTask(u64, eframe::egui::Pos2),
     Save(Action),
 }
 
@@ -66,10 +70,6 @@ impl Calendar {
         today: NaiveDate,
         can_save: bool,
     ) -> Option<Selection> {
-        let preferences = Preferences::current(ui.ctx());
-        let language = preferences.language;
-        let tr = |key: Text| key.get(language);
-        let palette = preferences.theme.palette();
         let reminders: Vec<_> = board
             .reminders
             .iter()
@@ -83,66 +83,114 @@ impl Calendar {
             .chain(reminders.iter().map(|(_, _, time)| time.date_naive()))
             .collect();
 
-        ui.heading(tr(Text::Calendar));
-        ui.horizontal(|ui| {
-            if ui.button("‹").on_hover_text(tr(Text::PrevMonth)).clicked() {
-                self.shift(false);
-            }
-            ui.strong(format!(
-                "{} {}",
-                tr(MONTHS[self.month.month0() as usize]),
-                self.month.year()
-            ));
-            if ui.button("›").on_hover_text(tr(Text::NextMonth)).clicked() {
-                self.shift(true);
-            }
-            if ui.button(tr(Text::TodayButton)).clicked() {
-                self.selected = today;
-                self.month = month_start(today);
-            }
-        });
-        Grid::new("calendar-days")
-            .min_col_width(63.0)
-            .spacing([4.0, 4.0])
-            .show(ui, |ui| {
-                for day in WEEKDAYS {
-                    ui.label(RichText::new(tr(day)).weak());
-                }
-                ui.end_row();
-                let offset = self.month.weekday().num_days_from_monday();
-                let next_month = self.month.checked_add_months(Months::new(1)).unwrap();
-                let month_length = (next_month - self.month).num_days() as u32;
-                for cell in 0..(month_length + offset).div_ceil(7) * 7 {
-                    if let Some(day) = cell.checked_sub(offset).filter(|day| *day < month_length) {
-                        let date = self.month.with_day(day + 1).unwrap();
-                        let has_events = marked_days.contains(&date);
-                        let mark = if has_events { " •" } else { "" };
-                        let mut label = RichText::new(format!("{}{mark}", date.day()));
-                        if date == today {
-                            label = label.strong().color(palette.accent);
-                        }
-                        let mut button = Button::selectable(date == self.selected, label);
-                        if date == today && has_events {
-                            button = button.fill(palette.today);
-                        }
-                        if ui.add_sized([63.0, 28.0], button).clicked() {
-                            self.selected = date;
-                        }
-                    } else {
-                        ui.label("");
-                    }
-                    if cell % 7 == 6 {
-                        ui.end_row();
-                    }
-                }
-            });
-        ui.separator();
+        if ui.available_width() >= 650.0 {
+            ui.columns(2, |columns| {
+                self.month_panel(&mut columns[0], today, &marked_days);
+                self.day_panel(&mut columns[1], board, actor, users, &reminders, can_save)
+            })
+        } else {
+            self.month_panel(ui, today, &marked_days);
+            ui.add_space(4.0);
+            self.day_panel(ui, board, actor, users, &reminders, can_save)
+        }
+    }
 
-        ui.strong(display_date(self.selected, language));
+    fn month_panel(&mut self, ui: &mut Ui, today: NaiveDate, marked_days: &BTreeSet<NaiveDate>) {
+        let preferences = Preferences::current(ui.ctx());
+        let tr = |key: Text| key.get(preferences.language);
+        let palette = preferences.theme.palette();
+        Frame::new()
+            .fill(palette.input)
+            .stroke(Stroke::new(1.0_f32, palette.border))
+            .corner_radius(10)
+            .inner_margin(Margin::same(8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("‹").on_hover_text(tr(Text::PrevMonth)).clicked() {
+                        self.shift(false);
+                    }
+                    ui.strong(format!(
+                        "{} {}",
+                        tr(MONTHS[self.month.month0() as usize]),
+                        self.month.year()
+                    ));
+                    if ui.button("›").on_hover_text(tr(Text::NextMonth)).clicked() {
+                        self.shift(true);
+                    }
+                    if ui.button(tr(Text::TodayButton)).clicked() {
+                        self.selected = today;
+                        self.month = month_start(today);
+                    }
+                });
+                let day_width = ((ui.available_width() - 24.0) / 7.0).clamp(28.0, 73.0);
+                Grid::new("calendar-days")
+                    .min_col_width(day_width)
+                    .spacing([4.0, 5.0])
+                    .show(ui, |ui| {
+                        for day in WEEKDAYS {
+                            ui.add_sized(
+                                [day_width, 20.0],
+                                Label::new(RichText::new(tr(day)).size(11.0).weak()),
+                            );
+                        }
+                        ui.end_row();
+                        let offset = self.month.weekday().num_days_from_monday();
+                        let next_month = self.month.checked_add_months(Months::new(1)).unwrap();
+                        let month_length = (next_month - self.month).num_days() as u32;
+                        for cell in 0..(month_length + offset).div_ceil(7) * 7 {
+                            if let Some(day) =
+                                cell.checked_sub(offset).filter(|day| *day < month_length)
+                            {
+                                let date = self.month.with_day(day + 1).unwrap();
+                                let has_events = marked_days.contains(&date);
+                                let mark = if has_events { " •" } else { "" };
+                                let mut label = RichText::new(format!("{}{mark}", date.day()));
+                                if date == today {
+                                    label = label.strong().color(palette.accent);
+                                }
+                                let mut button = Button::selectable(date == self.selected, label);
+                                if date == today && has_events {
+                                    button = button.fill(palette.today);
+                                }
+                                if ui
+                                    .add_sized([day_width, 30.0], button.corner_radius(7))
+                                    .clicked()
+                                {
+                                    self.selected = date;
+                                }
+                            } else {
+                                ui.allocate_space(eframe::egui::vec2(day_width, 30.0));
+                            }
+                            if cell % 7 == 6 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+            });
+    }
+
+    fn day_panel(
+        &mut self,
+        ui: &mut Ui,
+        board: &Board,
+        actor: &User,
+        users: &BTreeMap<String, User>,
+        reminders: &[DatedReminder<'_>],
+        can_save: bool,
+    ) -> Option<Selection> {
+        let preferences = Preferences::current(ui.ctx());
+        let language = preferences.language;
+        let tr = |key: Text| key.get(language);
+        let palette = preferences.theme.palette();
+        ui.label(
+            RichText::new(display_date(self.selected, language))
+                .size(17.0)
+                .strong(),
+        );
         let mut selection = None;
         ScrollArea::vertical()
             .id_salt("calendar-day")
-            .max_height(154.0)
+            .max_height(148.0)
             .show(ui, |ui| {
                 let mut has_items = false;
                 for task in board
@@ -151,16 +199,14 @@ impl Calendar {
                     .filter(|task| task.deadline == Some(self.selected))
                 {
                     has_items = true;
-                    if ui
-                        .link(format!(
-                            "#{:03} {} · {}",
-                            task.id,
-                            task.title,
-                            task.status.label(language)
-                        ))
-                        .clicked()
-                    {
-                        selection = Some(Selection::OpenTask(task.id));
+                    let link = ui.link(format!(
+                        "#{:03} {} · {}",
+                        task.id,
+                        task.title,
+                        task.status.label(language)
+                    ));
+                    if link.clicked() {
+                        selection = Some(Selection::OpenTask(task.id, link.rect.center()));
                     }
                 }
                 let mut day_reminders: Vec<_> = reminders
@@ -204,13 +250,14 @@ impl Calendar {
                 }
             });
 
-        ui.add_space(6.0);
+        ui.separator();
         ui.strong(tr(Text::NewReminder));
         if actor.can_choose_reminder_recipient() {
             self.choose_recipient(ui, actor, users, can_save);
         } else {
             self.recipient = None;
         }
+        let note_width = (ui.available_width() - 78.0).clamp(150.0, 260.0);
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled(
                 can_save,
@@ -222,7 +269,7 @@ impl Calendar {
             ui.add_enabled(
                 can_save,
                 TextEdit::singleline(&mut self.reminder_text)
-                    .desired_width(240.0)
+                    .desired_width(note_width)
                     .char_limit(160)
                     .hint_text(tr(Text::ReminderPlaceholder)),
             );

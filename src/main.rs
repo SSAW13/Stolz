@@ -4,6 +4,7 @@ mod accounts;
 mod board;
 mod calendar;
 mod i18n;
+mod motion;
 mod preferences;
 mod storage;
 mod ui;
@@ -25,7 +26,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_app_id("kanban-board")
-            .with_inner_size([1320.0, 790.0])
+            .with_inner_size([1152.0, 648.0])
             .with_min_inner_size([760.0, 520.0]),
         renderer: eframe::Renderer::Glow,
         ..Default::default()

@@ -33,17 +33,17 @@ impl Theme {
     pub fn palette(self) -> Palette {
         match self {
             Self::Light => Palette {
-                background: rgb(0xf4f5fa),
+                background: rgb(0xf3f5f9),
                 surface: Color32::WHITE,
-                ink: rgb(0x1d2033),
-                muted: rgb(0x5b6074),
-                border: rgb(0xdde0eb),
-                accent: rgb(0x4d3fb6),
+                ink: rgb(0x202638),
+                muted: rgb(0x596477),
+                border: rgb(0xd9dfeb),
+                accent: rgb(0x4e42b7),
                 on_accent: Color32::WHITE,
                 danger: rgb(0x9f2b38),
                 success: rgb(0x1e6d50),
-                input: rgb(0xf8f9fc),
-                selection: rgb(0xddd9fa),
+                input: rgb(0xecf0f7),
+                selection: rgb(0xe5e1fc),
                 today: rgb(0xffe8e9),
                 statuses: [
                     (rgb(0xe7e7f2), rgb(0x4c456f)),
@@ -165,6 +165,15 @@ impl Preferences {
         visuals.error_fg_color = palette.danger;
         visuals.selection.bg_fill = palette.selection;
         visuals.selection.stroke = Stroke::new(1.0_f32, palette.accent);
+        visuals.menu_corner_radius = egui::CornerRadius::same(9);
+        for widget in [
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.open,
+        ] {
+            widget.corner_radius = egui::CornerRadius::same(7);
+        }
         if self.theme != Theme::Light {
             visuals.widgets.inactive.weak_bg_fill = palette.selection;
             visuals.widgets.inactive.bg_fill = palette.input;
@@ -178,8 +187,10 @@ impl Preferences {
             visuals,
             ..Default::default()
         };
-        style.spacing.button_padding = egui::vec2(11.0, 6.0);
-        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.button_padding = egui::vec2(10.0, 6.0);
+        style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+        style.spacing.interact_size.y = 27.0;
+        style.spacing.scroll = egui::style::ScrollStyle::thin();
         ctx.set_style_of(theme, style);
         ctx.set_theme(theme);
     }

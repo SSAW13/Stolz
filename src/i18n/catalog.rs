@@ -1,7 +1,19 @@
 // Russian, English, Spanish, German.
 messages! {
-    AppTitle => ["Канбан · Доска команды", "Kanban · Team board", "Kanban · Tablero de equipo", "Kanban · Teamboard"],
-    AppName => ["Канбан", "Kanban", "Kanban", "Kanban"],
+    AppTitle => ["Stolz · Доска команды", "Stolz · Team board", "Stolz · Tablero de equipo", "Stolz · Teamboard"],
+    Tagline => [
+        "Планируйте ваши задачи и завершайте их в срок.",
+        "Plan your tasks and finish them on time.",
+        "Planifica tus tareas y termínalas a tiempo.",
+        "Plane deine Aufgaben und schließe sie fristgerecht ab.",
+    ],
+    BrandOriginTitle => ["Почему Stolz", "Why Stolz?", "¿Por qué Stolz?", "Warum Stolz?"],
+    BrandOrigin => [
+        "Название отсылает к Андрею Штольцу из романа Ивана Гончарова «Обломов». Деятельный Штольц в романе служит противовесом обломовщине.",
+        "The name comes from Andrei Stolz in Ivan Goncharov’s novel Oblomov. His energy is a counterpoint to Oblomov’s inertia.",
+        "El nombre alude a Andréi Stolz, personaje de la novela Oblómov de Iván Goncharov. Su iniciativa contrasta con la inercia de Oblómov.",
+        "Der Name verweist auf Andrej Stolz aus Iwan Gontscharows Roman Oblomow. Sein Tatendrang bildet den Gegenpol zu Oblomows Trägheit.",
+    ],
     Settings => ["Настройки", "Settings", "Ajustes", "Einstellungen"],
     Theme => ["Тема", "Theme", "Tema", "Design"],
     Light => ["Светлая", "Light", "Claro", "Hell"],
