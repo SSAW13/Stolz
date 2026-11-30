@@ -1,0 +1,91 @@
+name: CI and release
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux
+            runner: ubuntu-24.04
+            archive: kanban-linux-x64.tar.gz
+          - platform: Windows
+            runner: windows-2025
+            archive: kanban-windows-x64.zip
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt
+
+      - name: Check formatting
+        run: cargo +stable fmt --all -- --check
+
+      - name: Test
+        run: cargo +stable test --locked
+
+      - name: Build release
+        run: cargo +stable build --release --locked
+
+      - name: Package Linux
+        if: github.ref_type == 'tag' && runner.os == 'Linux'
+        shell: bash
+        run: tar -czf kanban-linux-x64.tar.gz -C target/release kanban-board -C "$GITHUB_WORKSPACE" README.md third-party
+
+      - name: Package Windows
+        if: github.ref_type == 'tag' && runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path target/release/kanban-board.exe,README.md,third-party -DestinationPath kanban-windows-x64.zip
+
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: kanban-${{ matrix.platform }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: kanban-*
+          merge-multiple: true
+
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/kanban-linux-x64.tar.gz dist/kanban-windows-x64.zip --verify-tag --generate-notes
