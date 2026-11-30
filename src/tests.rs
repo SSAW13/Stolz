@@ -71,6 +71,7 @@ fn create(assignee: Option<&str>) -> Action {
         title: "Проверить работу доски".into(),
         description: "Текст исходной задачи".into(),
         assignee: assignee.map(legacy_id),
+        deadline: None,
     }
 }
 
@@ -424,6 +425,7 @@ fn migrating_a_plaintext_roster_preserves_old_tasks_and_assignments() {
             title: "Старая карточка".into(),
             description: String::new(),
             assignee: Some("dev1".into()),
+            deadline: None,
         },
     };
     let path = journal.join("00000000000000000001.json");
@@ -443,6 +445,7 @@ fn migrating_a_plaintext_roster_preserves_old_tasks_and_assignments() {
     let mut board = Arc::new(Board::default());
     assert!(lead.snapshot(&mut board).unwrap().1.is_none());
     assert_eq!(board.tasks[&1].title, "Старая карточка");
+    assert_eq!(board.tasks[&1].deadline, None);
     assert_eq!(
         board.tasks[&1].assignee.as_deref(),
         Some(legacy_id("dev1").as_str())
@@ -528,4 +531,224 @@ fn setup_recovers_a_reset_interrupted_before_or_after_writing_the_roster() {
     assert!(staged.exists());
     Store::sign_in(root.clone(), &secret("lead")).unwrap();
     assert!(!staged.exists());
+}
+
+#[test]
+fn deadlines_survive_replay_and_only_leads_can_change_them() {
+    use chrono::NaiveDate;
+
+    let fixture = Fixture::new();
+    let lead = fixture.store("lead");
+    let developer = fixture.store("dev1");
+    let today = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+    let tomorrow = today.succ_opt().unwrap();
+    let mut board = Board::default();
+    save(&lead, &mut board, create(Some("lead")));
+    save(
+        &lead,
+        &mut board,
+        Action::Create {
+            title: "Задача со сроком".into(),
+            description: String::new(),
+            assignee: Some(lead.account().into()),
+            deadline: Some(tomorrow),
+        },
+    );
+    let set_first = Action::SetDeadline {
+        task: 1,
+        revision: 1,
+        deadline: Some(today),
+    };
+    assert!(reject(&developer, &mut board, set_first.clone()).contains("только тимлид"));
+    save(&lead, &mut board, set_first);
+    assert_eq!(
+        crate::calendar::upcoming(&board, lead.account(), today)
+            .iter()
+            .filter_map(|event| match event.kind {
+                crate::calendar::EventKind::Task(task) => Some(task.id),
+                crate::calendar::EventKind::Reminder(..) => None,
+            })
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    let remove_first = Action::SetDeadline {
+        task: 1,
+        revision: 1,
+        deadline: None,
+    };
+    assert!(reject(&lead, &mut board, remove_first).contains("уже изменились"));
+    save(
+        &lead,
+        &mut board,
+        Action::SetDeadline {
+            task: 1,
+            revision: 3,
+            deadline: None,
+        },
+    );
+
+    let mut reopened = Arc::new(Board::default());
+    let (accounts, error) = lead.snapshot(&mut reopened).unwrap();
+    assert!(error.is_none());
+    let users: std::collections::BTreeMap<_, _> = accounts
+        .roster
+        .into_iter()
+        .map(|(id, entry)| (id, entry.user))
+        .collect();
+    assert_eq!(reopened.tasks[&1].deadline, None);
+    assert_eq!(reopened.tasks[&2].deadline, Some(tomorrow));
+    assert_eq!(crate::calendar::remaining(tomorrow, today), "завтра");
+    assert!(crate::calendar::parse_deadline("31.11.2026").is_err());
+
+    use eframe::egui::{CentralPanel, Context, RawInput, Shape};
+    let mut calendar = crate::calendar::Calendar::new(tomorrow);
+    let frame = Context::default().run(RawInput::default(), |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            calendar.show(ui, &reopened, &users[lead.account()], &users, today, true);
+        });
+    });
+    assert!(frame.shapes.iter().any(|shape| {
+        matches!(&shape.shape, Shape::Text(text) if text.galley.text().contains("Задача со сроком"))
+    }));
+}
+
+#[test]
+fn personal_reminders_persist_and_only_the_owner_can_acknowledge_or_delete() {
+    use crate::calendar::next_due;
+
+    let fixture = Fixture::new();
+    let owner = fixture.store("dev1");
+    let other = fixture.store("lead");
+    let mut board = Board::default();
+    let at = 1_800_000_000;
+    save(
+        &owner,
+        &mut board,
+        Action::AddReminder {
+            text: "Проверить отчёт".into(),
+            at,
+        },
+    );
+    assert!(next_due(&board, owner.account(), at - 1).is_none());
+    assert_eq!(next_due(&board, owner.account(), at).unwrap().0, 1);
+    assert!(next_due(&board, other.account(), at).is_none());
+    reject(&other, &mut board, Action::AcknowledgeReminder { id: 1 });
+    reject(&other, &mut board, Action::RemoveReminder { id: 1 });
+    save(&owner, &mut board, Action::AcknowledgeReminder { id: 1 });
+
+    let mut reopened = Arc::new(Board::default());
+    assert!(owner.snapshot(&mut reopened).unwrap().1.is_none());
+    assert!(reopened.reminders[&1].is_visible_to(owner.account()));
+    assert!(!reopened.reminders[&1].is_pending_for(owner.account()));
+    assert!(next_due(&reopened, owner.account(), at).is_none());
+
+    save(&owner, &mut board, Action::RemoveReminder { id: 1 });
+    assert!(owner.snapshot(&mut reopened).unwrap().1.is_none());
+    assert!(reopened.reminders.is_empty());
+}
+
+#[test]
+fn reminder_roles_recipients_and_acknowledgements_apply_to_each_user() {
+    use crate::{
+        board::ReminderRecipient,
+        calendar::{EventKind, local_time, next_due, upcoming},
+    };
+
+    let fixture = Fixture::new();
+    let lead = fixture.store("lead");
+    let assistant = fixture.store("aide");
+    let developer = fixture.store("dev1");
+    let other = fixture.store("dev2");
+    let at = 1_800_000_000;
+    let today = local_time(at).unwrap().date_naive();
+    let mut board = Board::default();
+    let schedule = |text: &str, recipient| Action::ScheduleReminder {
+        text: text.into(),
+        at,
+        recipient,
+    };
+
+    let global = schedule("Общее", ReminderRecipient::Everyone);
+    let personal = schedule(
+        "Назначенное",
+        ReminderRecipient::User(developer.account().into()),
+    );
+    assert!(reject(&developer, &mut board, global.clone()).contains("только для себя"));
+    reject(
+        &developer,
+        &mut board,
+        schedule("Чужое", ReminderRecipient::User(other.account().into())),
+    );
+    reject(
+        &assistant,
+        &mut board,
+        schedule(
+            "Неизвестный получатель",
+            ReminderRecipient::User("missing".into()),
+        ),
+    );
+    save(&lead, &mut board, global.clone());
+    save(&assistant, &mut board, personal);
+    save(
+        &assistant,
+        &mut board,
+        schedule("Всем от помощника", ReminderRecipient::Everyone),
+    );
+    for (title, assignee) in [
+        ("Задача на сегодня", Some(developer.account())),
+        ("Задача другого участника", Some(other.account())),
+        ("Задача без исполнителя", None),
+    ] {
+        save(
+            &lead,
+            &mut board,
+            Action::Create {
+                title: title.into(),
+                description: String::new(),
+                assignee: assignee.map(str::to_owned),
+                deadline: Some(today),
+            },
+        );
+    }
+    assert_eq!(
+        board.reminders[&2].owner.as_deref(),
+        Some(developer.account())
+    );
+    assert!(board.reminders[&1].owner.is_none());
+
+    reject(&other, &mut board, Action::AcknowledgeReminder { id: 2 });
+    reject(&other, &mut board, Action::RemoveReminder { id: 1 });
+    save(
+        &developer,
+        &mut board,
+        Action::AcknowledgeReminder { id: 1 },
+    );
+
+    let mut reopened = Arc::new(Board::default());
+    assert!(developer.snapshot(&mut reopened).unwrap().1.is_none());
+    assert_eq!(next_due(&reopened, developer.account(), at).unwrap().0, 2);
+    assert_eq!(next_due(&reopened, other.account(), at).unwrap().0, 1);
+
+    let titles = |user: &Store| {
+        upcoming(&reopened, user.account(), today)
+            .into_iter()
+            .map(|event| match event.kind {
+                EventKind::Reminder(reminder, _) => reminder.text.as_str(),
+                EventKind::Task(task) => task.title.as_str(),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        titles(&developer),
+        ["Назначенное", "Всем от помощника", "Задача на сегодня"]
+    );
+    assert_eq!(
+        titles(&other),
+        ["Общее", "Всем от помощника", "Задача другого участника"]
+    );
+    assert_eq!(titles(&assistant), ["Общее", "Всем от помощника"]);
+    assert_eq!(titles(&lead), titles(&assistant));
+
+    save(&lead, &mut board, Action::RemoveReminder { id: 1 });
+    assert!(!board.reminders.contains_key(&1));
 }

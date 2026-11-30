@@ -2,6 +2,7 @@
 
 mod accounts;
 mod board;
+mod calendar;
 mod storage;
 mod ui;
 mod worker;

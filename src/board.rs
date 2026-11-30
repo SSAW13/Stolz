@@ -1,5 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::{DateTime, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -26,6 +27,12 @@ pub struct User {
     pub id: String,
     pub name: String,
     pub role: Role,
+}
+
+impl User {
+    pub fn can_choose_reminder_recipient(&self) -> bool {
+        matches!(self.role, Role::Lead | Role::Assistant)
+    }
 }
 
 pub fn parse_users(text: &str) -> Result<BTreeMap<String, User>> {
@@ -132,8 +139,39 @@ pub struct Task {
     pub time: i64,
     pub status: Status,
     pub assignee: Option<String>,
+    pub deadline: Option<NaiveDate>,
     pub revision: u64,
     pub comments: Vec<Comment>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Reminder {
+    pub owner: Option<String>,
+    creator: String,
+    pub text: String,
+    pub at: i64,
+    acknowledged_by: BTreeSet<String>,
+}
+
+impl Reminder {
+    pub fn is_visible_to(&self, user: &str) -> bool {
+        self.owner.as_deref().is_none_or(|owner| owner == user)
+    }
+
+    pub fn is_pending_for(&self, user: &str) -> bool {
+        self.is_visible_to(user) && !self.acknowledged_by.contains(user)
+    }
+
+    pub fn can_remove(&self, user: &str) -> bool {
+        self.owner.as_deref().unwrap_or(&self.creator) == user
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReminderRecipient {
+    Everyone,
+    User(String),
 }
 
 impl Task {
@@ -173,6 +211,13 @@ pub enum Action {
         title: String,
         description: String,
         assignee: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deadline: Option<NaiveDate>,
+    },
+    SetDeadline {
+        task: u64,
+        revision: u64,
+        deadline: Option<NaiveDate>,
     },
     Assign {
         task: u64,
@@ -187,6 +232,21 @@ pub enum Action {
     Comment {
         task: u64,
         text: String,
+    },
+    AddReminder {
+        text: String,
+        at: i64,
+    },
+    ScheduleReminder {
+        text: String,
+        at: i64,
+        recipient: ReminderRecipient,
+    },
+    AcknowledgeReminder {
+        id: u64,
+    },
+    RemoveReminder {
+        id: u64,
     },
 }
 
@@ -205,6 +265,7 @@ pub struct Event {
 pub struct Board {
     pub revision: u64,
     pub tasks: BTreeMap<u64, Task>,
+    pub reminders: BTreeMap<u64, Reminder>,
 }
 
 fn required(value: &str, max: usize, field: &str) -> Result<()> {
@@ -212,6 +273,14 @@ fn required(value: &str, max: usize, field: &str) -> Result<()> {
         return Err(format!(
             "Поле «{field}» должно содержать от 1 до {max} символов."
         ));
+    }
+    Ok(())
+}
+
+fn validate_reminder(text: &str, at: i64) -> Result<()> {
+    required(text, 160, "Текст напоминания")?;
+    if DateTime::from_timestamp(at, 0).is_none() {
+        return Err("Укажите корректную дату и время напоминания.".into());
     }
     Ok(())
 }
@@ -238,7 +307,7 @@ impl Board {
             if task.revision == revision {
                 Ok(())
             } else {
-                Err("Статус или исполнитель уже изменились. Проверьте карточку и повторите действие.".into())
+                Err("Данные задачи уже изменились. Проверьте карточку и повторите действие.".into())
             }
         };
         match action {
@@ -246,6 +315,7 @@ impl Board {
                 title,
                 description,
                 assignee,
+                ..
             } => {
                 if actor.role != Role::Lead {
                     return Err("Создавать задачи может только тимлид.".into());
@@ -257,6 +327,12 @@ impl Board {
                 if let Some(login) = assignee {
                     person(login)?;
                 }
+            }
+            Action::SetDeadline { task, revision, .. } => {
+                if actor.role != Role::Lead {
+                    return Err("Менять сроки задач может только тимлид.".into());
+                }
+                check_revision(self.task(*task)?, *revision)?;
             }
             Action::Assign {
                 task,
@@ -283,6 +359,44 @@ impl Board {
                 self.task(*task)?;
                 required(text, 4000, "Комментарий")?;
             }
+            Action::AddReminder { text, at } => {
+                validate_reminder(text, *at)?;
+            }
+            Action::ScheduleReminder {
+                text,
+                at,
+                recipient,
+            } => {
+                if !actor.can_choose_reminder_recipient() {
+                    return Err("Разработчик может создавать напоминания только для себя.".into());
+                }
+                if let ReminderRecipient::User(id) = recipient {
+                    users
+                        .get(id)
+                        .ok_or("Получатель отсутствует в списке пользователей.")?;
+                }
+                validate_reminder(text, *at)?;
+            }
+            Action::AcknowledgeReminder { id } => {
+                if !self
+                    .reminders
+                    .get(id)
+                    .is_some_and(|reminder| reminder.is_visible_to(&actor.id))
+                {
+                    return Err("Напоминание недоступно или уже удалено.".into());
+                }
+            }
+            Action::RemoveReminder { id } => {
+                if !self
+                    .reminders
+                    .get(id)
+                    .is_some_and(|reminder| reminder.can_remove(&actor.id))
+                {
+                    return Err(
+                        "У вас нет прав удалить это напоминание или оно уже удалено.".into(),
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -296,6 +410,7 @@ impl Board {
                 title,
                 description,
                 assignee,
+                deadline,
             } => {
                 let status = if assignee.is_some() {
                     Status::Assigned
@@ -312,10 +427,19 @@ impl Board {
                         time: event.time,
                         status,
                         assignee,
+                        deadline,
                         comments: Vec::new(),
                         revision: event.number,
                     },
                 );
+            }
+            Action::SetDeadline { task, deadline, .. } => {
+                let task = self
+                    .tasks
+                    .get_mut(&task)
+                    .ok_or("Журнал ссылается на неизвестную задачу.")?;
+                task.deadline = deadline;
+                task.revision = event.number;
             }
             Action::Assign { task, assignee, .. } => {
                 let task = self
@@ -346,6 +470,46 @@ impl Board {
                     time: event.time,
                     text,
                 });
+            }
+            Action::AddReminder { text, at } => {
+                self.reminders.insert(
+                    event.number,
+                    Reminder {
+                        owner: Some(event.actor.clone()),
+                        creator: event.actor,
+                        text,
+                        at,
+                        acknowledged_by: BTreeSet::new(),
+                    },
+                );
+            }
+            Action::ScheduleReminder {
+                text,
+                at,
+                recipient,
+            } => {
+                let owner = match recipient {
+                    ReminderRecipient::Everyone => None,
+                    ReminderRecipient::User(id) => Some(id),
+                };
+                self.reminders.insert(
+                    event.number,
+                    Reminder {
+                        owner,
+                        creator: event.actor,
+                        text,
+                        at,
+                        acknowledged_by: BTreeSet::new(),
+                    },
+                );
+            }
+            Action::AcknowledgeReminder { id } => {
+                if let Some(reminder) = self.reminders.get_mut(&id) {
+                    reminder.acknowledged_by.insert(event.actor);
+                }
+            }
+            Action::RemoveReminder { id } => {
+                self.reminders.remove(&id);
             }
         }
         self.revision = event.number;

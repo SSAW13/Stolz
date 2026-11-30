@@ -3,7 +3,7 @@ use std::{
     sync::mpsc::{Receiver, Sender},
 };
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, NaiveDate};
 use eframe::egui::{
     self, Align, Button, Color32, ComboBox, Context, Frame, Id, Layout, Margin, Modal, RichText,
     ScrollArea, Sense, Stroke, TextEdit, Ui,
@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 use crate::{
     accounts::{EditAccount, MAX_LOGIN},
     board::{Action, Board, Result, Role, Status, Task, User},
+    calendar::{self, Calendar, EventKind, Selection},
     storage::Startup,
     worker::{self, Command, Update},
 };
@@ -54,6 +55,8 @@ enum AfterSave {
     Board,
     Create,
     Comment,
+    Deadline,
+    Reminder,
 }
 
 #[derive(Default)]
@@ -61,6 +64,7 @@ struct Draft {
     title: String,
     description: String,
     assignee: Option<String>,
+    deadline: String,
 }
 
 struct AccountDraft {
@@ -70,6 +74,11 @@ struct AccountDraft {
     role: Role,
     login: Zeroizing<String>,
     confirm_remove: bool,
+}
+
+struct DeadlineDraft {
+    revision: u64,
+    date: String,
 }
 
 pub struct App {
@@ -88,6 +97,9 @@ pub struct App {
     search: String,
     mine: bool,
     selected: Option<u64>,
+    deadline: Option<DeadlineDraft>,
+    calendar: Option<Calendar>,
+    info_open: bool,
     create: bool,
     draft: Draft,
     comment: String,
@@ -112,6 +124,9 @@ impl App {
             search: String::new(),
             mine: false,
             selected: None,
+            deadline: None,
+            calendar: None,
+            info_open: false,
             create: false,
             draft: Draft::default(),
             comment: String::new(),
@@ -128,6 +143,9 @@ impl App {
         self.search.clear();
         self.mine = false;
         self.selected = None;
+        self.deadline = None;
+        self.calendar = None;
+        self.info_open = false;
         self.manage_users = false;
         self.account_draft = None;
         self.create = false;
@@ -180,6 +198,7 @@ impl App {
                         .desired_width(f32::INFINITY),
                 );
                 clear_login_history(ui, input.id);
+                self.info_button(ui);
                 if setup {
                     ui.label("Сохраните логин перед продолжением.");
                     if ui.add_enabled(!self.session_pending, Button::new("Сгенерировать")).clicked() {
@@ -249,6 +268,9 @@ impl App {
                 self.confirmed_reset = false;
             }
             if update.account.is_none() {
+                self.calendar = None;
+                self.selected = None;
+                self.deadline = None;
                 if let Err(error) = &update.users {
                     self.error = Some(error.clone());
                 }
@@ -284,6 +306,12 @@ impl App {
                             self.draft = Draft::default();
                         }
                         Some(AfterSave::Comment) => self.comment.clear(),
+                        Some(AfterSave::Deadline) => self.deadline = None,
+                        Some(AfterSave::Reminder) => {
+                            if let Some(calendar) = &mut self.calendar {
+                                calendar.reminder_saved();
+                            }
+                        }
                         _ => {}
                     },
                     Err(e) => self.error = Some(e),
@@ -293,13 +321,20 @@ impl App {
         }
     }
 
-    fn header(&mut self, ui: &mut Ui, user: Option<&User>, connected: bool) {
+    fn header(
+        &mut self,
+        ui: &mut Ui,
+        user: Option<&User>,
+        update: Option<&Update>,
+        today: NaiveDate,
+    ) {
         Frame::new()
             .inner_margin(Margin::symmetric(24, 14))
             .fill(WHITE)
             .show(ui, |ui| {
+                let compact = ui.available_width() < 1080.0;
                 ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 36.0),
+                    egui::vec2(ui.available_width(), 61.0),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         let (rect, _) =
@@ -314,12 +349,17 @@ impl App {
                             );
                         }
                         ui.label(RichText::new("Канбан").size(20.0).strong());
+                        if let (Some(update), Some(user)) = (update, user) {
+                            let width = if compact { 280.0 } else { 310.0 };
+                            self.upcoming_widget(ui, &update.board, &user.id, today, width);
+                        }
                         let available = ui.available_width();
                         ui.allocate_ui_with_layout(
-                            egui::vec2(available, 36.0),
+                            egui::vec2(available, 61.0),
                             Layout::right_to_left(Align::Center),
                             |ui| {
                                 if let Some(user) = user {
+                                    self.info_button(ui);
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(155.0, 36.0),
                                         Layout::top_down(Align::Min),
@@ -358,15 +398,25 @@ impl App {
                                         self.manage_users = true;
                                         self.account_draft = None;
                                     }
+                                    if ui.button("Календарь").clicked() {
+                                        self.open_calendar(today);
+                                    }
                                     if ui.button("Обновить").clicked() {
                                         let _ = self.commands.send(Command::Refresh);
                                     }
-                                    let (label, color) = if connected {
+                                    let (label, color) = if update
+                                        .is_some_and(|update| update.sync_error.is_none())
+                                    {
                                         ("Общая папка доступна", GREEN)
                                     } else {
                                         ("Нет связи с доской", RED)
                                     };
-                                    ui.label(RichText::new(label).size(12.0).color(color));
+                                    ui.label(
+                                        RichText::new(if compact { "●" } else { label })
+                                            .size(12.0)
+                                            .color(color),
+                                    )
+                                    .on_hover_text(label);
                                 }
                             },
                         );
@@ -375,7 +425,191 @@ impl App {
             });
     }
 
-    fn board(&mut self, ui: &mut Ui, board: &Board, update: &Update, actor: &User) {
+    fn upcoming_widget(
+        &mut self,
+        ui: &mut Ui,
+        board: &Board,
+        user: &str,
+        today: NaiveDate,
+        width: f32,
+    ) {
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 59.0),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new("Ближайшие события").size(12.0).strong());
+                let events = calendar::upcoming(board, user, today);
+                if events.is_empty() {
+                    ui.label(
+                        RichText::new("Ближайших событий нет")
+                            .size(12.0)
+                            .color(MUTED),
+                    );
+                    return;
+                }
+                ScrollArea::vertical()
+                    .id_salt("upcoming-events")
+                    .max_height(39.0)
+                    .auto_shrink([false, true])
+                    .show_rows(ui, 17.0, events.len(), |ui, range| {
+                        for event in &events[range] {
+                            let background = if event.date == today {
+                                calendar::TODAY_BACKGROUND
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            Frame::new()
+                                .fill(background)
+                                .corner_radius(4)
+                                .inner_margin(Margin::symmetric(4, 0))
+                                .show(ui, |ui| {
+                                    ui.set_min_size(egui::vec2(ui.available_width(), 17.0));
+                                    ui.horizontal(|ui| {
+                                        let date = calendar::display_date(event.date);
+                                        let remaining = calendar::remaining(event.date, today);
+                                        let (summary, title) = match event.kind {
+                                            EventKind::Task(task) => (
+                                                format!("{date} · {remaining}"),
+                                                format!("#{:03} {}", task.id, task.title),
+                                            ),
+                                            EventKind::Reminder(reminder, time) => (
+                                                format!(
+                                                    "{date} {} · {remaining}",
+                                                    time.format("%H:%M")
+                                                ),
+                                                reminder.text.clone(),
+                                            ),
+                                        };
+                                        ui.label(
+                                            RichText::new(summary).size(11.0).color(
+                                                if event.date < today { RED } else { MUTED },
+                                            ),
+                                        );
+                                        if ui
+                                            .add(
+                                                egui::Label::new(
+                                                    RichText::new(&title).size(12.0).color(ACCENT),
+                                                )
+                                                .truncate()
+                                                .sense(Sense::click()),
+                                            )
+                                            .on_hover_text(&title)
+                                            .clicked()
+                                        {
+                                            match event.kind {
+                                                EventKind::Task(task) => self.open_task(task.id),
+                                                EventKind::Reminder(..) => {
+                                                    self.open_calendar(event.date)
+                                                }
+                                            }
+                                        }
+                                    });
+                                });
+                        }
+                    });
+            },
+        );
+    }
+
+    fn info_button(&mut self, ui: &mut Ui) {
+        if ui
+            .add_sized(
+                [22.0, 22.0],
+                Button::new(RichText::new("i").strong())
+                    .corner_radius(11)
+                    .stroke(Stroke::new(1.0_f32, BORDER)),
+            )
+            .on_hover_text("О создателе")
+            .clicked()
+        {
+            self.info_open = true;
+        }
+    }
+
+    fn info_modal(&mut self, ctx: &Context) {
+        let response = modal("creator-info").show(ctx, |ui| {
+            ui.heading("О создателе");
+            ui.label("Создано SSAVV13(Anton Bogolyubov)");
+            ui.hyperlink_to(
+                "Проект на GitHub",
+                "https://github.com/SSAW13/local-kanban/tree/master",
+            );
+            ui.button("Закрыть").clicked()
+        });
+        if response.inner || response.should_close() {
+            self.info_open = false;
+        }
+    }
+
+    fn open_task(&mut self, id: u64) {
+        self.calendar = None;
+        self.selected = Some(id);
+        self.deadline = None;
+        self.comment.clear();
+        self.error = None;
+    }
+
+    fn open_calendar(&mut self, date: NaiveDate) {
+        self.selected = None;
+        self.deadline = None;
+        self.calendar = Some(Calendar::new(date));
+        self.error = None;
+    }
+
+    fn calendar_modal(&mut self, ctx: &Context, update: &Update, actor: &User, today: NaiveDate) {
+        let busy = self.pending.is_some();
+        let can_save = !busy && update.sync_error.is_none();
+        let users = update
+            .users
+            .as_ref()
+            .expect("Список пользователей загружен");
+        let response = modal("team-calendar").show(ctx, |ui| {
+            ui.set_width(486.0);
+            let selection = ScrollArea::vertical()
+                .id_salt("calendar-body")
+                .max_height((ctx.content_rect().height() - 114.0).max(220.0))
+                .show(ui, |ui| {
+                    self.calendar.as_mut().and_then(|calendar| {
+                        calendar.show(ui, &update.board, actor, users, today, can_save)
+                    })
+                })
+                .inner;
+            self.message(ui, update);
+            let close = ui.add_enabled(!busy, Button::new("Закрыть")).clicked();
+            (selection, close)
+        });
+        let close = response.should_close();
+        let (selection, clicked_close) = response.inner;
+        match selection {
+            Some(Selection::OpenTask(id)) => self.open_task(id),
+            Some(Selection::Save(action)) => {
+                let after = if matches!(
+                    &action,
+                    Action::AddReminder { .. } | Action::ScheduleReminder { .. }
+                ) {
+                    AfterSave::Reminder
+                } else {
+                    AfterSave::Board
+                };
+                self.save(action, after);
+            }
+            None if !busy && (close || clicked_close) => {
+                self.calendar = None;
+                self.error = None;
+            }
+            None => {}
+        }
+    }
+
+    fn board(
+        &mut self,
+        ui: &mut Ui,
+        board: &Board,
+        update: &Update,
+        actor: &User,
+        now: DateTime<Local>,
+    ) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(RichText::new("Доска команды").size(34.0).strong());
@@ -404,6 +638,29 @@ impl App {
                 }
             });
         });
+        if let Some((id, reminder)) = calendar::next_due(board, &actor.id, now.timestamp()) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("Напоминание · {}", reminder.text))
+                        .strong()
+                        .color(ACCENT),
+                );
+                if let Some(time) = calendar::local_time(reminder.at)
+                    && ui.link("Открыть в календаре").clicked()
+                {
+                    self.open_calendar(time.date_naive());
+                }
+                if ui
+                    .add_enabled(
+                        self.pending.is_none() && update.sync_error.is_none(),
+                        Button::new("Готово"),
+                    )
+                    .clicked()
+                {
+                    self.save(Action::AcknowledgeReminder { id }, AfterSave::Board);
+                }
+            });
+        }
         ui.add_space(13.0);
         ui.horizontal(|ui| {
             ui.add(
@@ -530,9 +787,7 @@ impl App {
                 });
             });
         if let Some(task) = opened {
-            self.selected = Some(task);
-            self.comment.clear();
-            self.error = None;
+            self.open_task(task);
         }
         if let Some(action) = moved {
             self.save(action, AfterSave::Board);
@@ -586,6 +841,18 @@ impl App {
                         }
                     });
             });
+            ui.label("Срок исполнения (необязательно)");
+            ui.add_enabled(
+                !busy,
+                TextEdit::singleline(&mut self.draft.deadline)
+                    .char_limit(10)
+                    .hint_text("ДД.ММ.ГГГГ")
+                    .desired_width(145.0),
+            );
+            let deadline = calendar::parse_deadline(&self.draft.deadline);
+            if let Err(error) = deadline {
+                ui.label(RichText::new(error).color(RED));
+            }
             let status = if self.draft.assignee.is_some() {
                 Status::Assigned
             } else {
@@ -600,16 +867,18 @@ impl App {
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
-                        can_save && !self.draft.title.trim().is_empty(),
+                        can_save && !self.draft.title.trim().is_empty() && deadline.is_ok(),
                         primary("Создать задачу"),
                     )
                     .clicked()
+                    && let Ok(deadline) = deadline
                 {
                     self.save(
                         Action::Create {
                             title: self.draft.title.trim().into(),
                             description: self.draft.description.trim().into(),
                             assignee: self.draft.assignee.clone(),
+                            deadline,
                         },
                         AfterSave::Create,
                     );
@@ -659,6 +928,7 @@ impl App {
                     });
             }
             ui.separator();
+            self.task_deadline(ui, task, actor, can_save);
             let mut destination = None;
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Исполнитель").strong());
@@ -761,7 +1031,70 @@ impl App {
         });
         if !busy && (response.inner || response.should_close()) {
             self.selected = None;
+            self.deadline = None;
             self.error = None;
+        }
+    }
+
+    fn task_deadline(&mut self, ui: &mut Ui, task: &Task, actor: &User, can_save: bool) {
+        let mut action = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Срок исполнения");
+            if actor.role == Role::Lead
+                && let Some(draft) = &mut self.deadline
+            {
+                ui.add_enabled(
+                    can_save,
+                    TextEdit::singleline(&mut draft.date)
+                        .char_limit(10)
+                        .hint_text("ДД.ММ.ГГГГ")
+                        .desired_width(145.0),
+                );
+                let deadline = calendar::parse_deadline(&draft.date);
+                if ui
+                    .add_enabled(can_save && deadline.is_ok(), Button::new("Сохранить срок"))
+                    .clicked()
+                    && let Ok(deadline) = deadline
+                {
+                    action = Some(Action::SetDeadline {
+                        task: task.id,
+                        revision: draft.revision,
+                        deadline,
+                    });
+                }
+                if ui.add_enabled(can_save, Button::new("Отмена")).clicked() {
+                    self.deadline = None;
+                    self.error = None;
+                }
+                match deadline {
+                    Err(error) => {
+                        ui.label(RichText::new(error).color(RED));
+                    }
+                    Ok(_) => {
+                        ui.label(RichText::new("Пустое поле убирает срок").weak());
+                    }
+                }
+            } else {
+                ui.label(
+                    task.deadline
+                        .map(calendar::display_date)
+                        .unwrap_or_else(|| "Не указан".into()),
+                );
+                if actor.role == Role::Lead
+                    && ui.add_enabled(can_save, Button::new("Изменить")).clicked()
+                {
+                    self.deadline = Some(DeadlineDraft {
+                        revision: task.revision,
+                        date: task
+                            .deadline
+                            .map(calendar::display_date)
+                            .unwrap_or_default(),
+                    });
+                }
+            }
+        });
+        if let Some(action) = action {
+            self.save(action, AfterSave::Deadline);
         }
     }
 
@@ -938,6 +1271,8 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.receive();
+        let now = Local::now();
+        let today = now.date_naive();
         let latest = self.latest.take();
         let actor = latest.as_ref().and_then(|update| {
             if self.session_pending {
@@ -948,13 +1283,7 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("header")
             .frame(Frame::new().fill(WHITE))
             .show(ctx, |ui| {
-                self.header(
-                    ui,
-                    actor,
-                    latest
-                        .as_ref()
-                        .is_some_and(|update| update.sync_error.is_none()),
-                );
+                self.header(ui, actor, latest.as_ref(), today);
             });
         let actor = actor.filter(|_| !self.session_pending);
         egui::CentralPanel::default()
@@ -965,13 +1294,17 @@ impl eframe::App for App {
             )
             .show(ctx, |ui| {
                 if let (Some(update), Some(actor)) = (&latest, actor) {
-                    self.board(ui, &update.board, update, actor);
+                    self.board(ui, &update.board, update, actor, now);
                 } else {
                     self.sign_in_form(ui, latest.as_ref());
                 }
             });
-        if let (Some(update), Some(actor)) = (&latest, actor) {
-            if self.manage_users && actor.role == Role::Lead {
+        if self.info_open {
+            self.info_modal(ctx);
+        } else if let (Some(update), Some(actor)) = (&latest, actor) {
+            if self.calendar.is_some() {
+                self.calendar_modal(ctx, update, actor, today);
+            } else if self.manage_users && actor.role == Role::Lead {
                 self.users_modal(ctx, update);
             } else if self.create {
                 self.create_modal(ctx, update, actor);
@@ -1084,6 +1417,13 @@ fn card(
                 .size(12.0)
                 .color(MUTED),
             );
+            if let Some(deadline) = task.deadline {
+                ui.label(
+                    RichText::new(format!("До {}", calendar::display_date(deadline)))
+                        .size(12.0)
+                        .color(MUTED),
+                );
+            }
             if !task.comments.is_empty() {
                 ui.label(
                     RichText::new(format!("Комментариев: {}", task.comments.len()))
