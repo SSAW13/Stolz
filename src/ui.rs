@@ -1,0 +1,811 @@
+use std::{
+    path::PathBuf,
+    sync::mpsc::{Receiver, Sender},
+};
+
+use chrono::{DateTime, Local};
+use eframe::egui::{
+    self, Align, Button, Color32, ComboBox, Context, Frame, Id, Layout, Margin, Modal, RichText,
+    ScrollArea, Sense, Stroke, TextEdit, Ui,
+};
+
+use crate::{
+    board::{Action, Board, Result, Role, Status, Task, User},
+    worker::{self, Command, Update},
+};
+
+const BACKGROUND: Color32 = Color32::from_rgb(244, 245, 250);
+const WHITE: Color32 = Color32::WHITE;
+const INK: Color32 = Color32::from_rgb(29, 32, 51);
+const MUTED: Color32 = Color32::from_rgb(91, 96, 116);
+const BORDER: Color32 = Color32::from_rgb(221, 224, 235);
+const ACCENT: Color32 = Color32::from_rgb(77, 63, 182);
+const RED: Color32 = Color32::from_rgb(159, 43, 56);
+const GREEN: Color32 = Color32::from_rgb(30, 109, 80);
+
+pub fn configure(ctx: &Context) {
+    let mut style = egui::Style {
+        visuals: egui::Visuals::light(),
+        ..Default::default()
+    };
+    style.visuals.override_text_color = Some(INK);
+    style.visuals.panel_fill = BACKGROUND;
+    style.visuals.window_fill = WHITE;
+    style.visuals.extreme_bg_color = Color32::from_rgb(248, 249, 252);
+    style.visuals.selection.bg_fill = Color32::from_rgb(221, 217, 250);
+    style.spacing.button_padding = egui::vec2(11.0, 6.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    ctx.set_style(style);
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    task: u64,
+    revision: u64,
+}
+
+#[derive(Clone, Copy)]
+enum AfterSave {
+    Board,
+    Create,
+    Comment,
+}
+
+#[derive(Default)]
+struct Draft {
+    title: String,
+    description: String,
+    assignee: Option<String>,
+}
+
+pub struct App {
+    commands: Sender<Command>,
+    inbox: Receiver<Update>,
+    latest: Option<Update>,
+    login_input: String,
+    session_pending: bool,
+    pending: Option<AfterSave>,
+    error: Option<String>,
+    search: String,
+    mine: bool,
+    selected: Option<u64>,
+    create: bool,
+    draft: Draft,
+    comment: String,
+}
+
+impl App {
+    pub fn new(ctx: Context, root: Result<PathBuf>) -> Self {
+        let (commands, inbox) = worker::start(ctx, root);
+        Self {
+            commands,
+            inbox,
+            latest: None,
+            login_input: String::new(),
+            session_pending: false,
+            pending: None,
+            error: None,
+            search: String::new(),
+            mine: false,
+            selected: None,
+            create: false,
+            draft: Draft::default(),
+            comment: String::new(),
+        }
+    }
+
+    fn change_session(&mut self, command: Command) {
+        if self.commands.send(command).is_err() {
+            self.error = Some("Перезапустите приложение и повторите вход.".into());
+            return;
+        }
+        self.session_pending = true;
+        self.error = None;
+        self.search.clear();
+        self.mine = false;
+        self.selected = None;
+        self.create = false;
+        self.draft = Draft::default();
+        self.comment.clear();
+    }
+
+    fn sign_in_form(&mut self, ui: &mut Ui, update: Option<&Update>) {
+        Frame::new()
+            .fill(WHITE)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(12)
+            .inner_margin(20)
+            .show(ui, |ui| {
+                ui.set_width(360.0);
+                ui.label(RichText::new("Вход на доску").size(24.0).strong());
+                ui.label("Логин из users.txt");
+                let input = ui.add_enabled(
+                    !self.session_pending,
+                    TextEdit::singleline(&mut self.login_input)
+                        .id(Id::new("board-login"))
+                        .desired_width(f32::INFINITY),
+                );
+                let enter = (input.has_focus() || input.lost_focus())
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                let ready = !self.session_pending && !self.login_input.trim().is_empty();
+                let clicked = ui.add_enabled(ready, primary("Войти")).clicked();
+                if ready && (clicked || enter) {
+                    self.change_session(Command::SignIn(self.login_input.trim().to_owned()));
+                }
+                if self.session_pending {
+                    ui.label(RichText::new("Проверка логина…").color(MUTED));
+                } else if let Some(error) =
+                    self.error.as_ref().or_else(|| update?.users.as_ref().err())
+                {
+                    ui.label(RichText::new(error).color(RED));
+                }
+            });
+    }
+
+    fn save(&mut self, action: Action, after: AfterSave) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.error = None;
+        if self.commands.send(Command::Save(action)).is_ok() {
+            self.pending = Some(after);
+        } else {
+            self.error =
+                Some("Подключение к общей папке прервано. Перезапустите приложение.".into());
+        }
+    }
+
+    fn receive(&mut self) {
+        while let Ok(mut update) = self.inbox.try_recv() {
+            if update.session_changed {
+                self.session_pending = false;
+            }
+            if let Some(result) = update.saved.take() {
+                let after = self.pending.take();
+                match result {
+                    Ok(()) => match after {
+                        Some(AfterSave::Create) => {
+                            self.create = false;
+                            self.draft = Draft::default();
+                        }
+                        Some(AfterSave::Comment) => self.comment.clear(),
+                        _ => {}
+                    },
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            self.latest = Some(update);
+        }
+    }
+
+    fn header(&mut self, ui: &mut Ui, user: Option<&User>, connected: bool) {
+        Frame::new()
+            .inner_margin(Margin::symmetric(24, 14))
+            .fill(WHITE)
+            .show(ui, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 36.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(36.0, 36.0), Sense::hover());
+                        ui.painter().rect_filled(rect, 10, ACCENT);
+                        for (x, height) in [(9.0, 12.0), (16.0, 18.0), (23.0, 9.0)] {
+                            let start = rect.min + egui::vec2(x, 9.0);
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(start, egui::vec2(4.0, height)),
+                                1,
+                                WHITE,
+                            );
+                        }
+                        ui.label(RichText::new("Канбан").size(20.0).strong());
+                        let available = ui.available_width();
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(available, 36.0),
+                            Layout::right_to_left(Align::Center),
+                            |ui| {
+                                if let Some(user) = user {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(155.0, 36.0),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&user.name).size(14.0).strong(),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(&user.name);
+                                            ui.label(
+                                                RichText::new(user.role.label())
+                                                    .size(12.0)
+                                                    .color(MUTED),
+                                            );
+                                        },
+                                    );
+                                    ui.add_space(12.0);
+                                    if ui
+                                        .add_enabled(self.pending.is_none(), Button::new("Выйти"))
+                                        .clicked()
+                                    {
+                                        self.login_input.clear();
+                                        self.change_session(Command::SignOut);
+                                    }
+                                    if ui.button("Обновить").clicked() {
+                                        let _ = self.commands.send(Command::Refresh);
+                                    }
+                                    let (label, color) = if connected {
+                                        ("Общая папка доступна", GREEN)
+                                    } else {
+                                        ("Нет связи с доской", RED)
+                                    };
+                                    ui.label(RichText::new(label).size(12.0).color(color));
+                                }
+                            },
+                        );
+                    },
+                );
+            });
+    }
+
+    fn board(&mut self, ui: &mut Ui, board: &Board, update: &Update, actor: &User) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Доска команды").size(34.0).strong());
+                let active = board
+                    .tasks
+                    .values()
+                    .filter(|task| matches!(task.status, Status::Doing | Status::Review))
+                    .count();
+                ui.label(
+                    RichText::new(format!(
+                        "Всего задач: {}   ·   В работе и на проверке: {active}",
+                        board.tasks.len()
+                    ))
+                    .size(14.0)
+                    .color(MUTED),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if actor.role == Role::Lead
+                    && ui
+                        .add_enabled(self.pending.is_none(), primary("+ Новая задача"))
+                        .clicked()
+                {
+                    self.create = true;
+                    self.error = None;
+                }
+            });
+        });
+        ui.add_space(13.0);
+        ui.horizontal(|ui| {
+            ui.add(
+                TextEdit::singleline(&mut self.search)
+                    .hint_text("Поиск по задаче или исполнителю")
+                    .desired_width(280.0),
+            );
+            ui.selectable_value(&mut self.mine, false, "Все задачи");
+            ui.selectable_value(&mut self.mine, true, "Мои задачи");
+        });
+        if let Some(error) = update.sync_error.as_ref().or(self.error.as_ref()) {
+            ui.label(RichText::new(error).color(RED));
+        }
+        ui.add_space(9.0);
+
+        let users = update
+            .users
+            .as_ref()
+            .expect("Доска открыта для известного пользователя");
+        let search = self.search.trim().to_lowercase();
+        let matches = |task: &Task| {
+            (!self.mine || task.assignee.as_deref() == Some(&actor.login))
+                && (search.is_empty()
+                    || task.title.to_lowercase().contains(&search)
+                    || task.description.to_lowercase().contains(&search)
+                    || format!("#{}", task.id).contains(&search)
+                    || assignee_name(task, update).to_lowercase().contains(&search))
+        };
+        let mut visible: [Vec<&Task>; 5] = Default::default();
+        for task in board.tasks.values().rev().filter(|task| matches(task)) {
+            visible[task.status as usize].push(task);
+        }
+        let paint_height = (ui.available_height() - 12.0).max(220.0);
+        let column_width = ((ui.available_width() - 4.0 * 12.0 - 8.0) / 5.0)
+            .floor()
+            .max(190.0);
+        let mut opened = None;
+        let mut moved = None;
+        let allow_write = update.sync_error.is_none() && self.pending.is_none();
+        ScrollArea::both()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.horizontal_top(|ui| {
+                    for (i, status) in Status::ALL.iter().copied().enumerate() {
+                        let drag = egui::DragAndDrop::payload::<Drag>(ui.ctx());
+                        let accepts = drag.as_ref().is_some_and(|drag| {
+                            allow_write
+                                && board.tasks.get(&drag.task).is_some_and(|task| {
+                                    task.revision == drag.revision && task.can_move(actor, status)
+                                })
+                        });
+                        let area = Frame::new()
+                            .fill(if accepts {
+                                Color32::from_rgb(232, 227, 251)
+                            } else {
+                                BACKGROUND
+                            })
+                            .stroke(Stroke::new(1.0, if accepts { ACCENT } else { BORDER }))
+                            .corner_radius(12)
+                            .inner_margin(10)
+                            .show(ui, |ui| {
+                                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                    ui.set_width(column_width - 22.0);
+                                    ui.set_min_height(paint_height - 22.0);
+                                    let (tint, ink) = status_colors(status);
+                                    Frame::new()
+                                        .fill(tint)
+                                        .inner_margin(Margin::symmetric(8, 8))
+                                        .corner_radius(7)
+                                        .show(ui, |ui| {
+                                            ui.set_width(column_width - 38.0);
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(status.label())
+                                                        .color(ink)
+                                                        .strong()
+                                                        .size(13.0),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(
+                                                                visible[i].len().to_string(),
+                                                            )
+                                                            .color(ink)
+                                                            .strong(),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                        });
+                                    ui.add_space(3.0);
+                                    if visible[i].is_empty() {
+                                        ui.add_space(7.0);
+                                        ui.label(
+                                            RichText::new("Нет задач").size(13.0).color(MUTED),
+                                        );
+                                    }
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    for task in &visible[i] {
+                                        let draggable = allow_write
+                                            && [-1, 1].iter().any(|&direction| {
+                                                status.neighbor(direction).is_some_and(|target| {
+                                                    task.can_move(actor, target)
+                                                })
+                                            });
+                                        if card(ui, task, users, column_width - 22.0, draggable) {
+                                            opened = Some(task.id);
+                                        }
+                                    }
+                                });
+                            })
+                            .response;
+                        if accepts && let Some(drag) = area.dnd_release_payload::<Drag>() {
+                            moved = Some(Action::Move {
+                                task: drag.task,
+                                revision: drag.revision,
+                                to: status,
+                            });
+                        }
+                    }
+                });
+            });
+        if let Some(task) = opened {
+            self.selected = Some(task);
+            self.comment.clear();
+            self.error = None;
+        }
+        if let Some(action) = moved {
+            self.save(action, AfterSave::Board);
+        }
+    }
+
+    fn create_modal(&mut self, ctx: &Context, update: &Update, actor: &User) {
+        let busy = self.pending.is_some();
+        let can_save = !busy && actor.role == Role::Lead && update.sync_error.is_none();
+        let response = modal("new-task").show(ctx, |ui| {
+            ui.set_width(480.0);
+            ui.label(RichText::new("Новая задача").size(24.0).strong());
+            ui.label("Название");
+            ui.add_enabled(
+                !busy,
+                TextEdit::singleline(&mut self.draft.title)
+                    .char_limit(140)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.label("Описание");
+            ui.add_enabled(
+                !busy,
+                TextEdit::multiline(&mut self.draft.description)
+                    .char_limit(6000)
+                    .desired_rows(5)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.label("Исполнитель");
+            let users = update
+                .users
+                .as_ref()
+                .expect("Список пользователей загружен");
+            ui.add_enabled_ui(!busy, |ui| {
+                ComboBox::from_id_salt("create-assignee")
+                    .width(240.0)
+                    .selected_text(
+                        self.draft
+                            .assignee
+                            .as_ref()
+                            .map(|login| user_name(login, users))
+                            .unwrap_or("Без исполнителя"),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.draft.assignee, None, "Без исполнителя");
+                        for user in users.values() {
+                            ui.selectable_value(
+                                &mut self.draft.assignee,
+                                Some(user.login.clone()),
+                                &user.name,
+                            );
+                        }
+                    });
+            });
+            let status = if self.draft.assignee.is_some() {
+                Status::Assigned
+            } else {
+                Status::Idea
+            };
+            ui.label(
+                RichText::new(format!("Колонка после создания: «{}»", status.label()))
+                    .size(13.0)
+                    .color(MUTED),
+            );
+            self.message(ui, update);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        can_save && !self.draft.title.trim().is_empty(),
+                        primary("Создать задачу"),
+                    )
+                    .clicked()
+                {
+                    self.save(
+                        Action::Create {
+                            title: self.draft.title.trim().into(),
+                            description: self.draft.description.trim().into(),
+                            assignee: self.draft.assignee.clone(),
+                        },
+                        AfterSave::Create,
+                    );
+                }
+                ui.add_enabled(!busy, Button::new("Закрыть")).clicked()
+            })
+            .inner
+        });
+        if !busy && (response.inner || response.should_close()) {
+            self.create = false;
+            self.error = None;
+        }
+    }
+
+    fn task_modal(&mut self, ctx: &Context, task: &Task, update: &Update, actor: &User) {
+        let busy = self.pending.is_some();
+        let can_save = !busy && update.sync_error.is_none();
+        let users = update
+            .users
+            .as_ref()
+            .expect("Список пользователей загружен");
+        let response = modal("task-details").show(ctx, |ui| {
+            ui.set_width(525.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("#{:03}", task.id))
+                        .strong()
+                        .color(ACCENT),
+                );
+                ui.label(
+                    RichText::new(task.status.label())
+                        .strong()
+                        .color(status_colors(task.status).1),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(date(task.time)).color(MUTED).size(12.0));
+                });
+            });
+            ui.label(RichText::new(&task.title).size(23.0).strong());
+            ui.label(RichText::new(format!("Автор: {}", task.author)).color(MUTED));
+            if !task.description.is_empty() {
+                ScrollArea::vertical()
+                    .id_salt("description")
+                    .max_height(118.0)
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(&task.description).selectable(true).wrap());
+                    });
+            }
+            ui.separator();
+            let mut destination = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Исполнитель").strong());
+                let eligible: Vec<_> = users
+                    .values()
+                    .filter(|candidate| task.can_assign(actor, candidate, users))
+                    .collect();
+                if eligible.is_empty() {
+                    ui.label(assignee_name(task, update));
+                } else {
+                    ui.add_enabled_ui(can_save, |ui| {
+                        ComboBox::from_id_salt(("assign", task.id))
+                            .width(150.0)
+                            .selected_text(assignee_name(task, update))
+                            .show_ui(ui, |ui| {
+                                for candidate in eligible {
+                                    if ui.selectable_label(false, &candidate.name).clicked() {
+                                        destination = Some(Action::Assign {
+                                            task: task.id,
+                                            revision: task.revision,
+                                            assignee: candidate.login.clone(),
+                                        });
+                                    }
+                                }
+                            });
+                    });
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let destinations = [-1, 1]
+                    .into_iter()
+                    .filter_map(|delta| task.status.neighbor(delta))
+                    .filter(|&to| task.can_move(actor, to));
+                for to in destinations {
+                    if ui.add_enabled(can_save, Button::new(to.label())).clicked() {
+                        destination = Some(Action::Move {
+                            task: task.id,
+                            revision: task.revision,
+                            to,
+                        });
+                    }
+                }
+            });
+            if let Some(action) = destination {
+                self.save(action, AfterSave::Board);
+            }
+            ui.separator();
+            ui.label(
+                RichText::new(format!("Комментарии ({})", task.comments.len()))
+                    .size(16.0)
+                    .strong(),
+            );
+            if task.comments.is_empty() {
+                ui.label(RichText::new("Комментариев пока нет").color(MUTED));
+            } else {
+                let limit = (ctx.content_rect().height() - 510.0).clamp(75.0, 200.0);
+                ScrollArea::vertical()
+                    .id_salt(("comments", task.id))
+                    .max_height(limit)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for comment in &task.comments {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&comment.author).strong());
+                                ui.label(RichText::new(date(comment.time)).color(MUTED).size(12.0));
+                            });
+                            ui.add(egui::Label::new(&comment.text).selectable(true).wrap());
+                            ui.add_space(5.0);
+                        }
+                    });
+            }
+            ui.add_enabled(
+                !busy,
+                TextEdit::multiline(&mut self.comment)
+                    .char_limit(4000)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(2)
+                    .hint_text("Написать комментарий"),
+            );
+            self.message(ui, update);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        can_save && !self.comment.trim().is_empty(),
+                        primary("Добавить комментарий"),
+                    )
+                    .clicked()
+                {
+                    self.save(
+                        Action::Comment {
+                            task: task.id,
+                            text: self.comment.trim().into(),
+                        },
+                        AfterSave::Comment,
+                    );
+                }
+                ui.add_enabled(!busy, Button::new("Закрыть")).clicked()
+            })
+            .inner
+        });
+        if !busy && (response.inner || response.should_close()) {
+            self.selected = None;
+            self.error = None;
+        }
+    }
+
+    fn message(&self, ui: &mut Ui, update: &Update) {
+        if let Some(text) = self.error.as_ref().or(update.sync_error.as_ref()) {
+            ui.label(RichText::new(text).color(RED));
+        }
+        if self.pending.is_some() {
+            ui.label(RichText::new("Сохранение…").color(MUTED));
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.receive();
+        let latest = self.latest.take();
+        let actor = latest.as_ref().and_then(|update| {
+            if self.session_pending {
+                return None;
+            }
+            update.users.as_ref().ok()?.get(update.login.as_deref()?)
+        });
+        egui::TopBottomPanel::top("header")
+            .frame(Frame::new().fill(WHITE))
+            .show(ctx, |ui| {
+                self.header(
+                    ui,
+                    actor,
+                    latest
+                        .as_ref()
+                        .is_some_and(|update| update.sync_error.is_none()),
+                );
+            });
+        let actor = actor.filter(|_| !self.session_pending);
+        egui::CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(BACKGROUND)
+                    .inner_margin(Margin::symmetric(24, 20)),
+            )
+            .show(ctx, |ui| {
+                if let (Some(update), Some(actor)) = (&latest, actor) {
+                    self.board(ui, &update.board, update, actor);
+                } else {
+                    self.sign_in_form(ui, latest.as_ref());
+                }
+            });
+        if let (Some(update), Some(actor)) = (&latest, actor) {
+            if self.create {
+                self.create_modal(ctx, update, actor);
+            } else if let Some(task) = self.selected.and_then(|id| update.board.tasks.get(&id)) {
+                self.task_modal(ctx, task, update, actor);
+            }
+        }
+        self.latest = latest;
+    }
+}
+
+fn modal(id: &'static str) -> Modal {
+    Modal::new(Id::new(id)).frame(
+        Frame::new()
+            .fill(WHITE)
+            .corner_radius(14)
+            .inner_margin(20)
+            .stroke(Stroke::new(1.0, BORDER)),
+    )
+}
+
+fn primary(label: &str) -> Button<'_> {
+    Button::new(RichText::new(label).color(WHITE).strong())
+        .fill(ACCENT)
+        .corner_radius(7)
+}
+
+fn date(timestamp: i64) -> String {
+    DateTime::from_timestamp(timestamp, 0)
+        .map(|utc| {
+            utc.with_timezone(&Local)
+                .format("%d.%m.%Y %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn user_name<'a>(login: &'a str, users: &'a std::collections::BTreeMap<String, User>) -> &'a str {
+    users.get(login).map_or(login, |user| user.name.as_str())
+}
+
+fn assignee_name<'a>(task: &'a Task, update: &'a Update) -> &'a str {
+    task.assignee
+        .as_deref()
+        .map(|login| {
+            user_name(
+                login,
+                update
+                    .users
+                    .as_ref()
+                    .expect("Список пользователей загружен"),
+            )
+        })
+        .unwrap_or("Без исполнителя")
+}
+
+fn status_colors(status: Status) -> (Color32, Color32) {
+    let (background, foreground) = match status {
+        Status::Idea => ([231, 231, 242], [76, 69, 111]),
+        Status::Assigned => ([225, 235, 253], [38, 76, 150]),
+        Status::Doing => ([255, 239, 214], [118, 73, 20]),
+        Status::Review => ([239, 228, 254], [100, 55, 153]),
+        Status::Done => ([222, 244, 231], [29, 108, 68]),
+    };
+    (
+        Color32::from_rgb(background[0], background[1], background[2]),
+        Color32::from_rgb(foreground[0], foreground[1], foreground[2]),
+    )
+}
+
+fn card(
+    ui: &mut Ui,
+    task: &Task,
+    users: &std::collections::BTreeMap<String, User>,
+    width: f32,
+    draggable: bool,
+) -> bool {
+    let surface = Frame::new()
+        .fill(WHITE)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(8)
+        .inner_margin(10)
+        .show(ui, |ui| {
+            ui.set_width(width - 22.0);
+            ui.label(
+                RichText::new(format!("#{:03}", task.id))
+                    .size(11.0)
+                    .color(MUTED)
+                    .strong(),
+            );
+            ui.add(egui::Label::new(RichText::new(&task.title).size(15.0).strong()).wrap());
+            ui.label(
+                RichText::new(
+                    task.assignee
+                        .as_deref()
+                        .map(|login| user_name(login, users))
+                        .unwrap_or("Без исполнителя"),
+                )
+                .size(12.0)
+                .color(MUTED),
+            );
+            if !task.comments.is_empty() {
+                ui.label(
+                    RichText::new(format!("Комментариев: {}", task.comments.len()))
+                        .size(11.0)
+                        .color(MUTED),
+                );
+            }
+        })
+        .response;
+    let sense = if draggable {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    };
+    let response = ui
+        .interact(surface.rect, Id::new(("task-card", task.id)), sense)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if draggable {
+        response.dnd_set_drag_payload(Drag {
+            task: task.id,
+            revision: task.revision,
+        });
+    }
+    response.clicked()
+}
