@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub type Result<T> = std::result::Result<T, String>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Role {
     Lead,
     Assistant,
@@ -21,9 +21,9 @@ impl Role {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct User {
-    pub login: String,
+    pub id: String,
     pub name: String,
     pub role: Role,
 }
@@ -56,7 +56,7 @@ pub fn parse_users(text: &str) -> Result<BTreeMap<String, User>> {
         };
         let login = normalize_login(fields[0]);
         let user = User {
-            login: login.clone(),
+            id: login.clone(),
             name: fields[1].into(),
             role,
         };
@@ -143,14 +143,14 @@ impl Task {
             && to != Status::Idea
             && self.assignee.is_some()
             && (user.role != Role::Developer
-                || (self.assignee.as_deref() == Some(&user.login)
+                || (self.assignee.as_deref() == Some(&user.id)
                     && self.status != Status::Done
                     && to != Status::Done))
     }
 
     pub fn can_assign(&self, actor: &User, target: &User, users: &BTreeMap<String, User>) -> bool {
         self.status != Status::Done
-            && self.assignee.as_ref() != Some(&target.login)
+            && self.assignee.as_ref() != Some(&target.id)
             && match actor.role {
                 Role::Lead => true,
                 Role::Assistant => {
@@ -232,7 +232,7 @@ impl Board {
         let person = |login: &str| {
             users
                 .get(login)
-                .ok_or_else(|| "Исполнитель отсутствует в users.txt.".to_string())
+                .ok_or_else(|| "Исполнитель отсутствует в списке пользователей.".to_string())
         };
         let check_revision = |task: &Task, revision| -> Result<()> {
             if task.revision == revision {
@@ -288,7 +288,7 @@ impl Board {
     }
 
     pub fn apply(&mut self, event: Event) -> Result<()> {
-        if event.format != 1 || event.number != self.revision + 1 {
+        if event.format != 2 || event.number != self.revision + 1 {
             return Err("Неверная версия или последовательность журнала.".into());
         }
         match event.action {

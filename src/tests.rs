@@ -1,10 +1,12 @@
 use std::{fs, path::PathBuf, process::Command, sync::Arc, thread, time::Duration};
 
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::{
-    board::{Action, Board, Status},
-    storage::Store,
+    accounts::{EditAccount, HEADER, legacy_id},
+    board::{Action, Board, Event, Role, Status},
+    storage::{Startup, Store},
 };
 
 const USERS: &str = "\u{feff}# Пользователи\nlead | Алексей | тимлид\naide | Мария | помощник тимлида\ndev1 | Иван | разработчик\ndev2 | Ольга | разработчик\n";
@@ -12,15 +14,45 @@ const USERS: &str = "\u{feff}# Пользователи\nlead | Алексей |
 struct Fixture(PathBuf);
 
 impl Fixture {
-    fn new() -> Self {
+    fn empty() -> Self {
         let root = std::env::temp_dir().join(format!("kanban-test-{}", Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
-        fs::write(root.join("users.txt"), USERS).unwrap();
         Self(root)
     }
 
+    fn new() -> Self {
+        let fixture = Self::empty();
+        fs::write(fixture.0.join("users.txt"), USERS).unwrap();
+        let lead = Store::setup(
+            fixture.0.clone(),
+            Startup::Legacy,
+            "Алексей".into(),
+            &secret("lead"),
+            false,
+        )
+        .unwrap();
+        for (alias, name, role) in [
+            ("aide", "Мария", Role::Assistant),
+            ("dev1", "Иван", Role::Developer),
+            ("dev2", "Ольга", Role::Developer),
+        ] {
+            let revision = lead.accounts().unwrap().revision;
+            lead.edit_account(
+                revision,
+                EditAccount::Save {
+                    id: Some(legacy_id(alias)),
+                    name: name.into(),
+                    role,
+                    login: secret(alias),
+                },
+            )
+            .unwrap();
+        }
+        fixture
+    }
+
     fn store(&self, login: &str) -> Store {
-        Store::new(self.0.clone(), login.into())
+        Store::sign_in(self.0.clone(), &secret(login)).unwrap()
     }
 }
 
@@ -30,11 +62,15 @@ impl Drop for Fixture {
     }
 }
 
+fn secret(alias: &str) -> Zeroizing<String> {
+    Zeroizing::new(format!("{alias}--sample-access"))
+}
+
 fn create(assignee: Option<&str>) -> Action {
     Action::Create {
         title: "Проверить работу доски".into(),
         description: "Текст исходной задачи".into(),
-        assignee: assignee.map(str::to_string),
+        assignee: assignee.map(legacy_id),
     }
 }
 
@@ -50,7 +86,7 @@ fn assign(revision: u64, assignee: &str) -> Action {
     Action::Assign {
         task: 1,
         revision,
-        assignee: assignee.into(),
+        assignee: legacy_id(assignee),
     }
 }
 
@@ -70,7 +106,7 @@ fn roles_and_statuses_are_enforced_on_write() {
     let dev1 = f.store("dev1");
     let dev2 = f.store("dev2");
     let mut board = Board::default();
-    assert!(f.store("stranger").users().is_err());
+    assert!(Store::sign_in(f.0.clone(), &secret("stranger")).is_err());
     reject(&aide, &mut board, create(None));
     reject(&dev1, &mut board, create(Some("dev1")));
     save(&lead, &mut board, create(None));
@@ -102,7 +138,7 @@ fn roles_and_statuses_are_enforced_on_write() {
     save(&aide, &mut board, move_to(10, Status::Done));
 
     let mut reopened = Arc::new(Board::default());
-    lead.refresh(&mut reopened).unwrap();
+    assert!(lead.snapshot(&mut reopened).unwrap().1.is_none());
     let task = &reopened.tasks[&1];
     assert_eq!(task.comments.len(), 4);
     assert_eq!(task.description, "Текст исходной задачи");
@@ -120,12 +156,12 @@ fn stale_moves_are_rejected_and_latest_role_is_loaded() {
     save(&dev, &mut second, move_to(1, Status::Doing));
     assert!(reject(&lead, &mut first, assign(1, "dev2")).contains("уже изменились"));
     assert_eq!(first.tasks[&1].status, Status::Doing);
-    fs::write(
-        f.0.join("users.txt"),
-        USERS.replace("dev1 | Иван | разработчик\n", ""),
+    lead.edit_account(
+        lead.accounts().unwrap().revision,
+        EditAccount::Remove(legacy_id("dev1")),
     )
     .unwrap();
-    assert!(reject(&dev, &mut second, move_to(2, Status::Review)).contains("dev1"));
+    assert!(reject(&dev, &mut second, move_to(2, Status::Review)).contains("Доступ изменился"));
 }
 
 #[test]
@@ -137,7 +173,7 @@ fn abandoned_file_does_not_affect_replay() {
     fs::write(f.0.join("board-data/.abandoned.tmp"), "{").unwrap();
     save(&lead, &mut board, create(None));
     let mut reopened = Arc::new(Board::default());
-    lead.refresh(&mut reopened).unwrap();
+    assert!(lead.snapshot(&mut reopened).unwrap().1.is_none());
     assert_eq!(reopened.tasks.len(), 2);
 }
 
@@ -165,7 +201,7 @@ fn simultaneous_processes_keep_all_comments() {
         assert!(child.wait().unwrap().success());
     }
     let mut reopened = Arc::new(Board::default());
-    lead.refresh(&mut reopened).unwrap();
+    assert!(lead.snapshot(&mut reopened).unwrap().1.is_none());
     assert_eq!(reopened.revision, 65);
     let task = &reopened.tasks[&1];
     assert_eq!(task.comments.len(), 64);
@@ -186,7 +222,8 @@ fn comment_worker() {
     let Some(root) = std::env::var_os("KANBAN_TEST_DIR").map(PathBuf::from) else {
         return;
     };
-    let store = Store::new(root.clone(), std::env::var("KANBAN_TEST_ACCOUNT").unwrap());
+    let alias = std::env::var("KANBAN_TEST_ACCOUNT").unwrap();
+    let store = Store::sign_in(root.clone(), &secret(&alias)).unwrap();
     for _ in 0..100 {
         if root.join("go").exists() {
             let mut board = Board::default();
@@ -213,23 +250,26 @@ fn typed_login_controls_session_and_permissions() {
 
     let f = Fixture::new();
     let (commands, updates) = worker::start(eframe::egui::Context::default(), Ok(f.0.clone()));
-    let receive = || updates.recv_timeout(Duration::from_secs(3)).unwrap();
-    assert!(receive().login.is_none());
+    let receive = || updates.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(receive().account.is_none());
 
     commands
-        .send(SessionCommand::SignIn("unknown".into()))
+        .send(SessionCommand::SignIn(secret("unknown")))
         .unwrap();
     let refused = receive();
-    assert!(refused.login.is_none());
-    assert!(refused.users.unwrap_err().contains("unknown"));
+    assert!(refused.account.is_none());
+    assert!(refused.users.unwrap_err().contains("Неверный"));
 
     commands
-        .send(SessionCommand::SignIn("lead".into()))
+        .send(SessionCommand::SignIn(secret("lead")))
         .unwrap();
     let signed_in = receive();
-    assert_eq!(signed_in.login.as_deref(), Some("lead"));
     assert_eq!(
-        signed_in.users.unwrap()["lead"].role,
+        signed_in.account.as_deref(),
+        Some(legacy_id("lead").as_str())
+    );
+    assert_eq!(
+        signed_in.users.unwrap()[&legacy_id("lead")].role,
         crate::board::Role::Lead
     );
 
@@ -240,19 +280,252 @@ fn typed_login_controls_session_and_permissions() {
 
     commands.send(SessionCommand::SignOut).unwrap();
     let signed_out = receive();
-    assert!(signed_out.login.is_none());
+    assert!(signed_out.account.is_none());
     assert!(signed_out.board.tasks.is_empty());
 
     commands
-        .send(SessionCommand::SignIn(" dev1 ".into()))
+        .send(SessionCommand::SignIn(Zeroizing::new(format!(
+            " {} ",
+            secret("dev1").as_str()
+        ))))
         .unwrap();
     let developer = receive();
-    assert_eq!(developer.login.as_deref(), Some("dev1"));
     assert_eq!(
-        developer.users.unwrap()["dev1"].role,
+        developer.account.as_deref(),
+        Some(legacy_id("dev1").as_str())
+    );
+    assert_eq!(
+        developer.users.unwrap()[&legacy_id("dev1")].role,
         crate::board::Role::Developer
     );
     assert_eq!(developer.board.tasks.len(), 1);
     commands.send(SessionCommand::Save(create(None))).unwrap();
     assert!(receive().saved.unwrap().is_err());
+}
+
+#[test]
+fn setup_only_discards_a_journal_when_users_are_missing_and_reset_is_confirmed() {
+    let fixture = Fixture::empty();
+    let root = &fixture.0;
+    let journal = root.join("board-data");
+    let users = root.join("users.txt");
+    fs::create_dir(&journal).unwrap();
+    fs::write(journal.join("test-data"), "old tasks").unwrap();
+
+    let startup = Startup::New { reset: true };
+    assert_eq!(Store::startup(root).unwrap(), startup);
+    assert!(
+        Store::setup(
+            root.clone(),
+            startup,
+            "Тимлид".into(),
+            &secret("lead"),
+            false
+        )
+        .is_err()
+    );
+    assert!(journal.join("test-data").exists());
+    assert!(!users.exists());
+
+    fs::write(&users, [0xff]).unwrap();
+    assert!(Store::startup(root).is_err());
+    assert!(
+        Store::setup(
+            root.clone(),
+            startup,
+            "Тимлид".into(),
+            &secret("lead"),
+            true
+        )
+        .is_err()
+    );
+    assert!(journal.join("test-data").exists());
+    fs::remove_file(&users).unwrap();
+
+    let lead = Store::setup(
+        root.clone(),
+        startup,
+        "Тимлид".into(),
+        &secret("lead"),
+        true,
+    )
+    .unwrap();
+    assert_eq!(Store::startup(root).unwrap(), Startup::Ready);
+    assert!(!journal.exists());
+    assert!(!root.join("board-data.reset").exists());
+    let mut board = Board::default();
+    save(&lead, &mut board, create(None));
+    assert_eq!(board.revision, 1);
+    assert!(
+        Store::setup(
+            root.clone(),
+            startup,
+            "Другой".into(),
+            &secret("second"),
+            true
+        )
+        .is_err()
+    );
+    assert!(journal.join("00000000000000000001.json").exists());
+}
+
+#[test]
+fn only_the_lead_can_edit_and_replaced_logins_lose_access() {
+    let fixture = Fixture::new();
+    let lead = fixture.store("lead");
+    let dev = fixture.store("dev1");
+    let current = lead.accounts().unwrap().revision;
+    let edit = || EditAccount::Save {
+        id: Some(legacy_id("dev1")),
+        name: "Иван, новое имя".into(),
+        role: Role::Developer,
+        login: secret("rotated"),
+    };
+    assert!(dev.edit_account(current, edit()).is_err());
+    assert!(
+        lead.edit_account(current, EditAccount::Remove(legacy_id("lead")))
+            .is_err()
+    );
+    lead.edit_account(current, edit()).unwrap();
+    assert!(lead.edit_account(current, edit()).is_err());
+    assert!(dev.accounts().is_err());
+    assert!(Store::sign_in(fixture.0.clone(), &secret("dev1")).is_err());
+    assert_eq!(fixture.store("rotated").account(), legacy_id("dev1"));
+
+    let bytes = fs::read(fixture.0.join("users.txt")).unwrap();
+    assert!(bytes.starts_with(HEADER));
+    for text in [
+        secret("lead").to_string(),
+        secret("rotated").to_string(),
+        "Иван, новое имя".into(),
+    ] {
+        assert!(
+            !bytes
+                .windows(text.len())
+                .any(|span| span == text.as_bytes())
+        );
+    }
+}
+
+#[test]
+fn migrating_a_plaintext_roster_preserves_old_tasks_and_assignments() {
+    let fixture = Fixture::empty();
+    let journal = fixture.0.join("board-data");
+    fs::create_dir(&journal).unwrap();
+    fs::write(fixture.0.join("users.txt"), USERS).unwrap();
+    let old_event = Event {
+        format: 1,
+        number: 1,
+        request: Uuid::new_v4(),
+        actor: "lead".into(),
+        author: "Алексей".into(),
+        time: 0,
+        action: Action::Create {
+            title: "Старая карточка".into(),
+            description: String::new(),
+            assignee: Some("dev1".into()),
+        },
+    };
+    let path = journal.join("00000000000000000001.json");
+    fs::write(&path, serde_json::to_vec(&old_event).unwrap()).unwrap();
+
+    let lead = Store::setup(
+        fixture.0.clone(),
+        Startup::Legacy,
+        "Алексей".into(),
+        &secret("lead"),
+        false,
+    )
+    .unwrap();
+    let accounts = lead.accounts().unwrap();
+    assert_eq!(lead.account(), legacy_id("lead"));
+    assert!(!accounts.roster[&legacy_id("dev1")].has_login());
+    let mut board = Arc::new(Board::default());
+    assert!(lead.snapshot(&mut board).unwrap().1.is_none());
+    assert_eq!(board.tasks[&1].title, "Старая карточка");
+    assert_eq!(
+        board.tasks[&1].assignee.as_deref(),
+        Some(legacy_id("dev1").as_str())
+    );
+    assert!(path.exists());
+}
+
+#[test]
+fn fresh_setup_and_user_creation_work_through_the_worker() {
+    use crate::worker::{self, Command as SessionCommand};
+
+    let fixture = Fixture::empty();
+    let (commands, updates) =
+        worker::start(eframe::egui::Context::default(), Ok(fixture.0.clone()));
+    let receive = || updates.recv_timeout(Duration::from_secs(10)).unwrap();
+    let startup = receive().startup.unwrap();
+    assert_eq!(startup, Startup::New { reset: false });
+
+    commands
+        .send(SessionCommand::Setup {
+            startup,
+            name: "Первый тимлид".into(),
+            secret: Zeroizing::new("т".into()),
+            confirmed_reset: false,
+        })
+        .unwrap();
+    let setup = receive();
+    assert_eq!(setup.startup.unwrap(), Startup::Ready);
+    let lead_id = setup.account.unwrap();
+    assert_eq!(setup.users.unwrap()[&lead_id].role, Role::Lead);
+    assert_eq!(
+        Store::sign_in(fixture.0.clone(), "т").unwrap().account(),
+        lead_id
+    );
+
+    commands
+        .send(SessionCommand::EditAccount(
+            setup.accounts_revision.unwrap(),
+            EditAccount::Save {
+                id: None,
+                name: "Разработчик".into(),
+                role: Role::Developer,
+                login: Zeroizing::new("р".into()),
+            },
+        ))
+        .unwrap();
+    assert!(receive().account_saved.unwrap().is_ok());
+
+    commands
+        .send(SessionCommand::SignIn(Zeroizing::new("р".into())))
+        .unwrap();
+    let developer = receive();
+    let developer_id = developer.account.unwrap();
+    assert_ne!(developer_id, lead_id);
+    assert_eq!(
+        developer.users.unwrap()[&developer_id].role,
+        Role::Developer
+    );
+}
+
+#[test]
+fn setup_recovers_a_reset_interrupted_before_or_after_writing_the_roster() {
+    let fixture = Fixture::empty();
+    let root = &fixture.0;
+    let staged = root.join("board-data.reset");
+    fs::create_dir(&staged).unwrap();
+    fs::write(staged.join("test-data"), "old tasks").unwrap();
+    let startup = Store::startup(root).unwrap();
+    assert_eq!(startup, Startup::New { reset: true });
+    Store::setup(
+        root.clone(),
+        startup,
+        "Тимлид".into(),
+        &secret("lead"),
+        true,
+    )
+    .unwrap();
+    assert!(!staged.exists());
+
+    fs::create_dir(&staged).unwrap();
+    fs::write(staged.join("test-data"), "old tasks").unwrap();
+    assert!(Store::sign_in(root.clone(), &secret("stranger")).is_err());
+    assert!(staged.exists());
+    Store::sign_in(root.clone(), &secret("lead")).unwrap();
+    assert!(!staged.exists());
 }

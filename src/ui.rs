@@ -9,8 +9,13 @@ use eframe::egui::{
     ScrollArea, Sense, Stroke, TextEdit, Ui,
 };
 
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
 use crate::{
+    accounts::{EditAccount, MAX_LOGIN},
     board::{Action, Board, Result, Role, Status, Task, User},
+    storage::Startup,
     worker::{self, Command, Update},
 };
 
@@ -58,11 +63,25 @@ struct Draft {
     assignee: Option<String>,
 }
 
+struct AccountDraft {
+    revision: [u8; 24],
+    id: Option<String>,
+    name: String,
+    role: Role,
+    login: Zeroizing<String>,
+    confirm_remove: bool,
+}
+
 pub struct App {
     commands: Sender<Command>,
     inbox: Receiver<Update>,
     latest: Option<Update>,
-    login_input: String,
+    login_input: Zeroizing<String>,
+    setup_name: String,
+    confirmed_reset: bool,
+    manage_users: bool,
+    account_draft: Option<AccountDraft>,
+    account_pending: bool,
     session_pending: bool,
     pending: Option<AfterSave>,
     error: Option<String>,
@@ -81,7 +100,12 @@ impl App {
             commands,
             inbox,
             latest: None,
-            login_input: String::new(),
+            login_input: Zeroizing::new(String::new()),
+            setup_name: String::new(),
+            confirmed_reset: false,
+            manage_users: false,
+            account_draft: None,
+            account_pending: false,
             session_pending: false,
             pending: None,
             error: None,
@@ -104,6 +128,8 @@ impl App {
         self.search.clear();
         self.mine = false;
         self.selected = None;
+        self.manage_users = false;
+        self.account_draft = None;
         self.create = false;
         self.draft = Draft::default();
         self.comment.clear();
@@ -112,31 +138,85 @@ impl App {
     fn sign_in_form(&mut self, ui: &mut Ui, update: Option<&Update>) {
         Frame::new()
             .fill(WHITE)
-            .stroke(Stroke::new(1.0, BORDER))
+            .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(12)
             .inner_margin(20)
             .show(ui, |ui| {
                 ui.set_width(360.0);
-                ui.label(RichText::new("Вход на доску").size(24.0).strong());
-                ui.label("Логин из users.txt");
+                let startup = match update.map(|update| &update.startup) {
+                    Some(Ok(startup)) => *startup,
+                    Some(Err(error)) => {
+                        ui.label(RichText::new(error).color(RED));
+                        if ui.button("Повторить").clicked() {
+                            let _ = self.commands.send(Command::Refresh);
+                        }
+                        return;
+                    }
+                    None => {
+                        ui.label("Проверка общей папки…");
+                        return;
+                    }
+                };
+                let setup = startup != Startup::Ready;
+                let title = if setup { "Настройка доски" } else { "Вход на доску" };
+                ui.label(RichText::new(title).size(24.0).strong());
+                if setup {
+                    if startup == Startup::Legacy {
+                        ui.label("Список пользователей будет зашифрован. Карточки сохранятся. Назначьте участникам новые секретные логины после входа.");
+                    }
+                    ui.label("Имя тимлида");
+                    ui.add_enabled(
+                        !self.session_pending,
+                        TextEdit::singleline(&mut self.setup_name).char_limit(100).desired_width(f32::INFINITY),
+                    );
+                }
+                ui.label("Секретный логин");
                 let input = ui.add_enabled(
                     !self.session_pending,
-                    TextEdit::singleline(&mut self.login_input)
+                    TextEdit::singleline(&mut *self.login_input)
+                        .password(!setup)
                         .id(Id::new("board-login"))
+                        .char_limit(MAX_LOGIN)
                         .desired_width(f32::INFINITY),
                 );
+                clear_login_history(ui, input.id);
+                if setup {
+                    ui.label("Сохраните логин перед продолжением.");
+                    if ui.add_enabled(!self.session_pending, Button::new("Сгенерировать")).clicked() {
+                        self.login_input = random_login();
+                    }
+                }
+                let reset_required = startup == (Startup::New { reset: true });
+                if reset_required {
+                    ui.add_enabled(
+                        !self.session_pending,
+                        egui::Checkbox::new(&mut self.confirmed_reset, "Удалить все старые карточки и комментарии"),
+                    );
+                }
                 let enter = (input.has_focus() || input.lost_focus())
                     && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                let ready = !self.session_pending && !self.login_input.trim().is_empty();
-                let clicked = ui.add_enabled(ready, primary("Войти")).clicked();
-                if ready && (clicked || enter) {
-                    self.change_session(Command::SignIn(self.login_input.trim().to_owned()));
+                let ready = !self.session_pending
+                    && !self.login_input.trim().is_empty()
+                    && (!setup || !self.setup_name.trim().is_empty())
+                    && (!reset_required || self.confirmed_reset);
+                let label = if setup { "Создать доступ тимлида" } else { "Войти" };
+                let clicked = ui.add_enabled(ready, primary(label)).clicked();
+                if ready && (clicked || (enter && !setup)) {
+                    let secret = std::mem::take(&mut self.login_input);
+                    if setup {
+                        self.change_session(Command::Setup {
+                            startup,
+                            name: self.setup_name.clone(),
+                            secret,
+                            confirmed_reset: reset_required && self.confirmed_reset,
+                        });
+                    } else {
+                        self.change_session(Command::SignIn(secret));
+                    }
                 }
                 if self.session_pending {
-                    ui.label(RichText::new("Проверка логина…").color(MUTED));
-                } else if let Some(error) =
-                    self.error.as_ref().or_else(|| update?.users.as_ref().err())
-                {
+                    ui.label(RichText::new("Подождите…").color(MUTED));
+                } else if let Some(error) = &self.error {
                     ui.label(RichText::new(error).color(RED));
                 }
             });
@@ -159,6 +239,41 @@ impl App {
         while let Ok(mut update) = self.inbox.try_recv() {
             if update.session_changed {
                 self.session_pending = false;
+            }
+            if self
+                .latest
+                .as_ref()
+                .and_then(|previous| previous.startup.as_ref().ok())
+                != update.startup.as_ref().ok()
+            {
+                self.confirmed_reset = false;
+            }
+            if update.account.is_none() {
+                if let Err(error) = &update.users {
+                    self.error = Some(error.clone());
+                }
+            } else if self
+                .latest
+                .as_ref()
+                .is_some_and(|previous| previous.account.is_none())
+            {
+                self.error = None;
+            }
+            let actor = update
+                .users
+                .as_ref()
+                .ok()
+                .and_then(|users| users.get(update.account.as_ref()?));
+            if !actor.is_some_and(|user| user.role == Role::Lead) {
+                self.manage_users = false;
+                self.account_draft = None;
+            }
+            if let Some(result) = update.account_saved.take() {
+                self.account_pending = false;
+                match result {
+                    Ok(()) => self.account_draft = None,
+                    Err(error) => self.error = Some(error),
+                }
             }
             if let Some(result) = update.saved.take() {
                 let after = self.pending.take();
@@ -228,8 +343,20 @@ impl App {
                                         .add_enabled(self.pending.is_none(), Button::new("Выйти"))
                                         .clicked()
                                     {
-                                        self.login_input.clear();
+                                        self.login_input = Zeroizing::default();
                                         self.change_session(Command::SignOut);
+                                    }
+                                    if user.role == Role::Lead
+                                        && ui
+                                            .add_enabled(
+                                                self.pending.is_none(),
+                                                Button::new("Пользователи"),
+                                            )
+                                            .clicked()
+                                    {
+                                        self.error = None;
+                                        self.manage_users = true;
+                                        self.account_draft = None;
                                     }
                                     if ui.button("Обновить").clicked() {
                                         let _ = self.commands.send(Command::Refresh);
@@ -298,7 +425,7 @@ impl App {
             .expect("Доска открыта для известного пользователя");
         let search = self.search.trim().to_lowercase();
         let matches = |task: &Task| {
-            (!self.mine || task.assignee.as_deref() == Some(&actor.login))
+            (!self.mine || task.assignee.as_deref() == Some(&actor.id))
                 && (search.is_empty()
                     || task.title.to_lowercase().contains(&search)
                     || task.description.to_lowercase().contains(&search)
@@ -335,7 +462,7 @@ impl App {
                             } else {
                                 BACKGROUND
                             })
-                            .stroke(Stroke::new(1.0, if accepts { ACCENT } else { BORDER }))
+                            .stroke(Stroke::new(1.0_f32, if accepts { ACCENT } else { BORDER }))
                             .corner_radius(12)
                             .inner_margin(10)
                             .show(ui, |ui| {
@@ -453,7 +580,7 @@ impl App {
                         for user in users.values() {
                             ui.selectable_value(
                                 &mut self.draft.assignee,
-                                Some(user.login.clone()),
+                                Some(user.id.clone()),
                                 &user.name,
                             );
                         }
@@ -552,7 +679,7 @@ impl App {
                                         destination = Some(Action::Assign {
                                             task: task.id,
                                             revision: task.revision,
-                                            assignee: candidate.login.clone(),
+                                            assignee: candidate.id.clone(),
                                         });
                                     }
                                 }
@@ -638,6 +765,166 @@ impl App {
         }
     }
 
+    fn users_modal(&mut self, ctx: &Context, update: &Update) {
+        let (Ok(users), Some(revision)) = (&update.users, update.accounts_revision) else {
+            return;
+        };
+        let response = modal("manage-users").show(ctx, |ui| {
+            ui.set_width(465.0);
+            ui.heading("Пользователи");
+            if let Some(draft) = &mut self.account_draft {
+                ui.label("Имя");
+                ui.add_enabled(
+                    !self.account_pending,
+                    TextEdit::singleline(&mut draft.name)
+                        .char_limit(100)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_enabled_ui(!self.account_pending, |ui| {
+                    ComboBox::from_id_salt("manage-user-role")
+                        .selected_text(draft.role.label())
+                        .show_ui(ui, |ui| {
+                            for role in [Role::Lead, Role::Assistant, Role::Developer] {
+                                ui.selectable_value(&mut draft.role, role, role.label());
+                            }
+                        });
+                });
+                ui.label("Новый секретный логин");
+                let hint = if draft.id.is_some() {
+                    "Оставьте пустым, чтобы сохранить текущий"
+                } else {
+                    "Введите секретный логин"
+                };
+                let login_input = ui.add_enabled(
+                    !self.account_pending,
+                    TextEdit::singleline(&mut *draft.login)
+                        .hint_text(hint)
+                        .char_limit(MAX_LOGIN)
+                        .desired_width(f32::INFINITY),
+                );
+                clear_login_history(ui, login_input.id);
+                if ui
+                    .add_enabled(!self.account_pending, Button::new("Сгенерировать"))
+                    .clicked()
+                {
+                    draft.login = random_login();
+                }
+                if draft.id.is_some() {
+                    ui.add_enabled(
+                        !self.account_pending,
+                        egui::Checkbox::new(
+                            &mut draft.confirm_remove,
+                            "Удалить эту учётную запись",
+                        ),
+                    );
+                }
+
+                let ready = !self.account_pending
+                    && !draft.name.trim().is_empty()
+                    && (draft.id.is_some() || !draft.login.trim().is_empty());
+                let stale = draft.revision != revision;
+                let mut command = None;
+                let cancel = ui
+                    .horizontal(|ui| {
+                        if draft.confirm_remove {
+                            if ui
+                                .add_enabled(
+                                    !stale && !self.account_pending,
+                                    Button::new("Удалить"),
+                                )
+                                .clicked()
+                                && let Some(id) = &draft.id
+                            {
+                                command = Some(EditAccount::Remove(id.clone()));
+                            }
+                        } else if ui
+                            .add_enabled(!stale && ready, primary("Сохранить"))
+                            .clicked()
+                        {
+                            command = Some(EditAccount::Save {
+                                id: draft.id.clone(),
+                                name: draft.name.clone(),
+                                role: draft.role,
+                                login: Zeroizing::new(draft.login.to_string()),
+                            });
+                        }
+                        ui.add_enabled(!self.account_pending, Button::new("Назад"))
+                            .clicked()
+                    })
+                    .inner;
+                if stale {
+                    ui.label(
+                        RichText::new("Список изменился. Откройте пользователя заново.").color(RED),
+                    );
+                }
+                if let Some(command) = command {
+                    self.error = None;
+                    self.account_pending = self
+                        .commands
+                        .send(Command::EditAccount(draft.revision, command))
+                        .is_ok();
+                    if !self.account_pending {
+                        self.error = Some(
+                            "Не удалось отправить изменение. Перезапустите приложение.".into(),
+                        );
+                    }
+                }
+                if cancel {
+                    self.account_draft = None;
+                    self.error = None;
+                }
+            } else {
+                let mut users: Vec<_> = users.values().collect();
+                users.sort_by(|first, second| {
+                    first.name.cmp(&second.name).then(first.id.cmp(&second.id))
+                });
+                ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for user in users {
+                        ui.horizontal(|ui| {
+                            if ui.button(&user.name).clicked() {
+                                self.account_draft = Some(AccountDraft {
+                                    revision,
+                                    id: Some(user.id.clone()),
+                                    name: user.name.clone(),
+                                    role: user.role,
+                                    login: Zeroizing::default(),
+                                    confirm_remove: false,
+                                });
+                            }
+                            ui.label(user.role.label());
+                            if update.users_without_login.contains(&user.id) {
+                                ui.label(RichText::new("Логин не задан").color(MUTED));
+                            }
+                        });
+                    }
+                });
+                if ui.button("Добавить пользователя").clicked() {
+                    self.account_draft = Some(AccountDraft {
+                        revision,
+                        id: None,
+                        name: String::new(),
+                        role: Role::Developer,
+                        login: Zeroizing::default(),
+                        confirm_remove: false,
+                    });
+                }
+            }
+            if let Some(error) = &self.error {
+                ui.label(RichText::new(error).color(RED));
+            }
+            if self.account_pending {
+                ui.label("Сохранение…");
+            }
+            ui.add_enabled(!self.account_pending, Button::new("Закрыть"))
+                .clicked()
+        });
+        if !self.account_pending && (response.inner || response.should_close()) {
+            self.manage_users = false;
+            self.account_draft = None;
+            self.error = None;
+        }
+    }
+
     fn message(&self, ui: &mut Ui, update: &Update) {
         if let Some(text) = self.error.as_ref().or(update.sync_error.as_ref()) {
             ui.label(RichText::new(text).color(RED));
@@ -656,7 +943,7 @@ impl eframe::App for App {
             if self.session_pending {
                 return None;
             }
-            update.users.as_ref().ok()?.get(update.login.as_deref()?)
+            update.users.as_ref().ok()?.get(update.account.as_deref()?)
         });
         egui::TopBottomPanel::top("header")
             .frame(Frame::new().fill(WHITE))
@@ -684,7 +971,9 @@ impl eframe::App for App {
                 }
             });
         if let (Some(update), Some(actor)) = (&latest, actor) {
-            if self.create {
+            if self.manage_users && actor.role == Role::Lead {
+                self.users_modal(ctx, update);
+            } else if self.create {
                 self.create_modal(ctx, update, actor);
             } else if let Some(task) = self.selected.and_then(|id| update.board.tasks.get(&id)) {
                 self.task_modal(ctx, task, update, actor);
@@ -694,13 +983,24 @@ impl eframe::App for App {
     }
 }
 
+fn random_login() -> Zeroizing<String> {
+    Zeroizing::new(Uuid::new_v4().simple().to_string())
+}
+
+fn clear_login_history(ui: &Ui, id: Id) {
+    if let Some(mut state) = TextEdit::load_state(ui.ctx(), id) {
+        state.clear_undoer();
+        TextEdit::store_state(ui.ctx(), id, state);
+    }
+}
+
 fn modal(id: &'static str) -> Modal {
     Modal::new(Id::new(id)).frame(
         Frame::new()
             .fill(WHITE)
             .corner_radius(14)
             .inner_margin(20)
-            .stroke(Stroke::new(1.0, BORDER)),
+            .stroke(Stroke::new(1.0_f32, BORDER)),
     )
 }
 
@@ -762,7 +1062,7 @@ fn card(
 ) -> bool {
     let surface = Frame::new()
         .fill(WHITE)
-        .stroke(Stroke::new(1.0, BORDER))
+        .stroke(Stroke::new(1.0_f32, BORDER))
         .corner_radius(8)
         .inner_margin(10)
         .show(ui, |ui| {

@@ -1,6 +1,9 @@
 /target/
 board-data/
+board-data.reset/
 users.txt
+kanban.lock
+.users-*.tmp
 
 /Kanban.exe
 /kanban-linux
