@@ -170,6 +170,11 @@ pub enum ReminderRecipient {
 }
 
 impl Task {
+    pub fn can_manage(&self, actor: &User) -> bool {
+        matches!(actor.role, Role::Lead | Role::Assistant)
+            && matches!(self.status, Status::Idea | Status::Done)
+    }
+
     pub fn can_move(&self, user: &User, to: Status) -> bool {
         let adjacent = self.status.neighbor(-1) == Some(to) || self.status.neighbor(1) == Some(to);
         adjacent
@@ -202,6 +207,18 @@ impl Task {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
+    Archive {
+        task: u64,
+        revision: u64,
+    },
+    Restore {
+        task: u64,
+        revision: u64,
+    },
+    Delete {
+        task: u64,
+        revision: u64,
+    },
     Create {
         title: String,
         description: String,
@@ -259,6 +276,7 @@ pub struct Event {
 #[derive(Clone, Debug, Default)]
 pub struct Board {
     pub revision: u64,
+    pub archive: BTreeMap<u64, Task>,
     pub tasks: BTreeMap<u64, Task>,
     pub reminders: BTreeMap<u64, Reminder>,
 }
@@ -298,6 +316,20 @@ impl Board {
             }
         };
         match action {
+            Action::Archive { task, revision }
+            | Action::Delete { task, revision }
+            | Action::Restore { task, revision } => {
+                let source = if matches!(action, Action::Restore { .. }) {
+                    &self.archive
+                } else {
+                    &self.tasks
+                };
+                let card = source.get(task).ok_or(Text::TaskChanged)?;
+                check_revision(card, *revision)?;
+                if !card.can_manage(actor) {
+                    return Err(Text::ManageDenied.into());
+                }
+            }
             Action::Create {
                 title,
                 description,
@@ -387,6 +419,19 @@ impl Board {
             return Err(Text::JournalOrder.into());
         }
         match event.action {
+            Action::Archive { task, .. } | Action::Restore { task, .. } => {
+                let (from, to) = if matches!(event.action, Action::Archive { .. }) {
+                    (&mut self.tasks, &mut self.archive)
+                } else {
+                    (&mut self.archive, &mut self.tasks)
+                };
+                let mut card = from.remove(&task).ok_or(Text::UnknownJournalTask)?;
+                card.revision = event.number;
+                to.insert(task, card);
+            }
+            Action::Delete { task, .. } => {
+                self.tasks.remove(&task).ok_or(Text::UnknownJournalTask)?;
+            }
             Action::Create {
                 title,
                 description,

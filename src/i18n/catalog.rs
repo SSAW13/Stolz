@@ -1,5 +1,11 @@
 // Russian, English, Spanish, German.
 messages! {
+    Archive => ["Архив", "Archive", "Archivo", "Archiv"],
+    ToArchive => ["В архив", "Archive task", "Archivar", "Archivieren"],
+    RestoreTask => ["Вернуть на доску", "Restore to board", "Restaurar", "Zurück aufs Board"],
+    EmptyArchive => ["Архив пуст", "Archive is empty", "Archivo vacío", "Archiv ist leer"],
+    ConfirmDelete => ["Удалить без возврата?", "Delete permanently?", "¿Eliminar definitivamente?", "Endgültig löschen?"],
+    ManageDenied => ["Только тимлид или помощник могут управлять архивом и удалять задачи на этапе идеи или завершения.", "Only leads and assistants can manage Idea or Done tasks this way.", "Solo líderes y asistentes pueden gestionar así ideas o tareas terminadas.", "Nur Teamleitung und Assistenz dürfen Ideen oder erledigte Aufgaben so verwalten."],
     AppTitle => ["Stolz · Доска команды", "Stolz · Team board", "Stolz · Tablero de equipo", "Stolz · Teamboard"],
     Tagline => [
         "Планируйте ваши задачи и завершайте их в срок.",
@@ -15,9 +21,11 @@ messages! {
         "Der Name verweist auf Andrej Stolz aus Iwan Gontscharows Roman Oblomow. Sein Tatendrang bildet den Gegenpol zu Oblomows Trägheit.",
     ],
     Settings => ["Настройки", "Settings", "Ajustes", "Einstellungen"],
+    Version => ["Версия", "Version", "Versión", "Version"],
     Theme => ["Тема", "Theme", "Tema", "Design"],
     Light => ["Светлая", "Light", "Claro", "Hell"],
     Dark => ["Тёмная", "Dark", "Oscuro", "Dunkel"],
+    Alucard => ["Alucard", "Alucard", "Alucard", "Alucard"],
     Dracula => ["Dracula Edition", "Dracula Edition", "Dracula Edition", "Dracula Edition"],
     Language => ["Язык", "Language", "Idioma", "Sprache"],
     Creator => ["О создателе", "About the creator", "Sobre el autor", "Über den Entwickler"],

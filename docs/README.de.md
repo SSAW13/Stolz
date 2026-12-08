@@ -27,7 +27,7 @@ Schließe die alte Anwendung auf allen Rechnern, sichere `users.txt` und `board-
 
 ## Einstellungen
 
-Das Zahnrad öffnet die Einstellungen auf dem Anmeldebildschirm und auf dem Board. Dort kannst du das helle oder dunkle Design oder Dracula Edition und anschließend die Sprache wählen. Deutsch, Englisch, Russisch und Spanisch stehen zur Verfügung. Änderungen gelten sofort und werden im Benutzerprofil des Rechners gespeichert. Unten stehen die Herkunft des Namens, der Entwickler und der Link zum GitHub-Projekt.
+Das Zahnrad öffnet die Einstellungen auf dem Anmeldebildschirm und auf dem Board. Dort kannst du das helle oder dunkle Design, Dracula Edition oder Alucard und anschließend die Sprache wählen. Deutsch, Englisch, Russisch und Spanisch stehen zur Verfügung. Änderungen gelten sofort und werden im Benutzerprofil des Rechners gespeichert. Unten stehen die Herkunft des Namens, der Entwickler und der Link zum GitHub-Projekt.
 
 ## Mit Aufgaben arbeiten
 
@@ -38,6 +38,9 @@ Das Zahnrad öffnet die Einstellungen auf dem Anmeldebildschirm und auf dem Boar
 | Karte zwischen benachbarten Arbeitsspalten verschieben | Ja | Ja | Nur eigene Karten |
 | Karte nach der Prüfung abschließen oder zurück in die Prüfung verschieben | Ja | Ja | |
 | Kommentar hinzufügen | Ja | Ja | Ja |
+| Ideen oder erledigte Aufgaben archivieren, wiederherstellen oder löschen | Ja | Ja | |
+
+Vor der ersten Nutzung alle Clients auf Version 1.1 aktualisieren. Ältere Versionen können die neuen Ereignisse nicht lesen. Wiederhergestellte Karten kehren mit allen Daten in ihre ursprüngliche Spalte zurück. Das Löschen erfordert eine Bestätigung und lässt frühere Journaleinträge bestehen.
 
 Die Spalten folgen der Reihenfolge **Ideen → Zugewiesen → In Arbeit → In Prüfung → Abgeschlossen**. Eine Karte ohne zuständige Person beginnt in **Ideen**. Bei der ersten Zuweisung wechselt sie zu **Zugewiesen**. Verschiebe eine Karte mit den Schaltflächen in der Karte oder ziehe sie in eine benachbarte Spalte. Klicke auf eine Karte, um sie zu öffnen. Titel und Beschreibung werden beim Erstellen festgelegt. Ergänzungen kommen in die Kommentare. Die Suche umfasst Nummer, Titel, Beschreibung und zuständige Person. **Meine Aufgaben** zeigt die Karten des aktuell angemeldeten Benutzers.
 

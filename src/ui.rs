@@ -19,11 +19,17 @@ use crate::{
     i18n::{AppError, Language, Text},
     motion,
     preferences::{Palette, Preferences, Theme},
+    season::{self, Holiday},
     storage::Startup,
     worker::{self, Command, Update},
 };
 
 const BRAND_NAME: &str = "Stolz";
+const DISPLAY_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR")
+);
 const DISPLAY_FONT: &str = "Montserrat Bold";
 const LANE_GAP: f32 = 12.0;
 const LANE_PADDING: i8 = 10;
@@ -80,6 +86,9 @@ pub struct App {
     login_input: Zeroizing<String>,
     setup_name: String,
     confirmed_reset: bool,
+    style_date: NaiveDate,
+    archive_open: bool,
+    deleting: Option<(u64, u64)>,
     manage_users: bool,
     account_draft: Option<AccountDraft>,
     account_pending: bool,
@@ -124,6 +133,9 @@ impl App {
             login_input: Zeroizing::new(String::new()),
             setup_name: String::new(),
             confirmed_reset: false,
+            style_date: Local::now().date_naive(),
+            archive_open: false,
+            deleting: None,
             manage_users: false,
             account_draft: None,
             account_pending: false,
@@ -167,7 +179,7 @@ impl App {
     }
 
     fn show_sign_in(&mut self, ui: &mut Ui, update: Option<&Update>) {
-        let bounds = ui.max_rect();
+        let bounds = ui.available_rect_before_wrap();
         let width = if bounds.height() < 440.0 {
             348.0
         } else {
@@ -178,10 +190,12 @@ impl App {
             .pivot(egui::Align2::CENTER_CENTER)
             .fixed_pos(bounds.center())
             .default_width(width + 42.0)
-            .show(ui.ctx(), |ui| self.sign_in_form(ui, update, width));
+            .show(ui.ctx(), |ui| {
+                self.sign_in_form(ui, update, width, bounds.height());
+            });
     }
 
-    fn sign_in_form(&mut self, ui: &mut Ui, update: Option<&Update>, width: f32) {
+    fn sign_in_form(&mut self, ui: &mut Ui, update: Option<&Update>, width: f32, height: f32) {
         let language = self.preferences.language;
         let tr = |key: Text| key.get(language);
         let palette = self.preferences.theme.palette();
@@ -192,148 +206,190 @@ impl App {
             .inner_margin(20)
             .show(ui, |ui| {
                 ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 7.0;
-                ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                    ui.label(wordmark(palette, 40.0));
-                });
-                ui.add_space(4.0);
-                let startup = update.map(|update| &update.startup);
-                let setup = matches!(startup, Some(Ok(Startup::Legacy | Startup::New { .. })));
-                ui.horizontal(|ui| {
-                    let title = if setup {
-                        tr(Text::BoardSetup)
-                    } else {
-                        tr(Text::SignInTitle)
-                    };
-                    ui.label(RichText::new(title).size(24.0).strong());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.settings_button(ui);
+                ui.set_max_height(height - 48.);
+                ScrollArea::vertical().show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 7.0;
+                    ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                        ui.label(wordmark(palette, 40.0));
                     });
-                });
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(tr(Text::Tagline))
-                            .size(13.0)
-                            .color(palette.muted),
-                    )
-                    .wrap(),
-                );
-                ui.separator();
+                    ui.add_space(4.0);
+                    let startup = update.map(|update| &update.startup);
+                    let setup = matches!(startup, Some(Ok(Startup::Legacy | Startup::New { .. })));
+                    ui.horizontal(|ui| {
+                        let title = if setup {
+                            tr(Text::BoardSetup)
+                        } else {
+                            tr(Text::SignInTitle)
+                        };
+                        ui.label(RichText::new(title).size(24.0).strong());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            self.settings_button(ui);
+                        });
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr(Text::Tagline))
+                                .size(13.0)
+                                .color(palette.muted),
+                        )
+                        .wrap(),
+                    );
+                    ui.separator();
 
-                let startup = match startup {
-                    Some(Ok(startup)) => *startup,
-                    Some(Err(error)) => {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(error.localized(language)).color(palette.danger),
-                            )
-                            .wrap(),
-                        );
-                        if ui.button(tr(Text::Retry)).clicked() {
-                            let _ = self.commands.send(Command::Refresh);
+                    let startup = match startup {
+                        Some(Ok(startup)) => *startup,
+                        Some(Err(error)) => {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(error.localized(language)).color(palette.danger),
+                                )
+                                .wrap(),
+                            );
+                            if ui.button(tr(Text::Retry)).clicked() {
+                                let _ = self.commands.send(Command::Refresh);
+                            }
+                            return;
                         }
-                        return;
+                        None => {
+                            ui.label(tr(Text::CheckingFolder));
+                            return;
+                        }
+                    };
+                    if setup {
+                        if startup == Startup::Legacy {
+                            ui.label(tr(Text::Migration));
+                        }
+                        ui.label(tr(Text::LeadName));
+                        ui.add_enabled(
+                            !self.session_pending,
+                            TextEdit::singleline(&mut self.setup_name)
+                                .char_limit(100)
+                                .desired_width(f32::INFINITY),
+                        );
                     }
-                    None => {
-                        ui.label(tr(Text::CheckingFolder));
-                        return;
-                    }
-                };
-                if setup {
-                    if startup == Startup::Legacy {
-                        ui.label(tr(Text::Migration));
-                    }
-                    ui.label(tr(Text::LeadName));
-                    ui.add_enabled(
+                    ui.label(tr(Text::SecretLogin));
+                    let input = ui.add_enabled(
                         !self.session_pending,
-                        TextEdit::singleline(&mut self.setup_name)
-                            .char_limit(100)
+                        TextEdit::singleline(&mut *self.login_input)
+                            .password(!setup)
+                            .id(Id::new("board-login"))
+                            .char_limit(MAX_LOGIN)
                             .desired_width(f32::INFINITY),
                     );
-                }
-                ui.label(tr(Text::SecretLogin));
-                let input = ui.add_enabled(
-                    !self.session_pending,
-                    TextEdit::singleline(&mut *self.login_input)
-                        .password(!setup)
-                        .id(Id::new("board-login"))
-                        .char_limit(MAX_LOGIN)
-                        .desired_width(f32::INFINITY),
-                );
-                clear_login_history(ui, input.id);
-                if setup {
-                    ui.label(tr(Text::KeepLogin));
-                    if ui
-                        .add_enabled(!self.session_pending, Button::new(tr(Text::Generate)))
-                        .clicked()
-                    {
-                        self.login_input = random_login();
-                    }
-                }
-                let reset_required = startup == (Startup::New { reset: true });
-                if reset_required {
-                    ui.add_enabled(
-                        !self.session_pending,
-                        egui::Checkbox::new(&mut self.confirmed_reset, tr(Text::ConfirmReset)),
-                    );
-                }
-                let enter = (input.has_focus() || input.lost_focus())
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                let ready = !self.session_pending
-                    && !self.login_input.trim().is_empty()
-                    && (!setup || !self.setup_name.trim().is_empty())
-                    && (!reset_required || self.confirmed_reset);
-                let label = if setup {
-                    tr(Text::CreateLead)
-                } else {
-                    tr(Text::SignIn)
-                };
-                let button_size = egui::vec2(width, 34.0);
-                let clicked = ui
-                    .allocate_ui_with_layout(
-                        button_size,
-                        Layout::left_to_right(Align::Center).with_main_align(Align::Center),
-                        |ui| {
-                            ui.add_enabled(ready, primary(palette, label).min_size(button_size))
-                                .clicked()
-                        },
-                    )
-                    .inner;
-                if ready && (clicked || (enter && !setup)) {
-                    let secret = std::mem::take(&mut self.login_input);
+                    clear_login_history(ui, input.id);
                     if setup {
-                        self.change_session(Command::Setup {
-                            startup,
-                            name: self.setup_name.clone(),
-                            secret,
-                            confirmed_reset: reset_required && self.confirmed_reset,
-                        });
-                    } else {
-                        self.change_session(Command::SignIn(secret));
+                        ui.label(tr(Text::KeepLogin));
+                        if ui
+                            .add_enabled(!self.session_pending, Button::new(tr(Text::Generate)))
+                            .clicked()
+                        {
+                            self.login_input = random_login();
+                        }
                     }
-                }
-                // Reserve the same space while idle, signing in, and displaying a rejection.
-                let (status_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(width, 46.0), Sense::hover());
-                let message = if self.session_pending {
-                    Some((tr(Text::PleaseWait).to_owned(), palette.muted))
-                } else {
-                    self.error
-                        .as_ref()
-                        .map(|error| (error.localized(language), palette.danger))
-                };
-                if let Some((message, color)) = message {
-                    let mut status = ui.new_child(
-                        egui::UiBuilder::new()
-                            .id_salt("sign-in-status")
-                            .max_rect(status_rect)
-                            .layout(Layout::top_down(Align::Min)),
-                    );
-                    status.set_clip_rect(ui.clip_rect().intersect(status_rect));
-                    status
-                        .add(egui::Label::new(RichText::new(&message).color(color)).wrap())
-                        .on_hover_text(message);
-                }
+                    let reset_required = startup == (Startup::New { reset: true });
+                    if reset_required {
+                        ui.add_enabled(
+                            !self.session_pending,
+                            egui::Checkbox::new(&mut self.confirmed_reset, tr(Text::ConfirmReset)),
+                        );
+                    }
+                    let enter = (input.has_focus() || input.lost_focus())
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    let ready = !self.session_pending
+                        && !self.login_input.trim().is_empty()
+                        && (!setup || !self.setup_name.trim().is_empty())
+                        && (!reset_required || self.confirmed_reset);
+                    let label = if setup {
+                        tr(Text::CreateLead)
+                    } else {
+                        tr(Text::SignIn)
+                    };
+                    let button_size = egui::vec2(width, 34.0);
+                    let prank = ready && !setup && season::today(language) == Some(Holiday::April);
+                    let clicked = ui
+                        .allocate_ui_with_layout(
+                            button_size,
+                            Layout::left_to_right(Align::Center).with_main_align(Align::Center),
+                            |ui| {
+                                if prank {
+                                    let rect = ui.available_rect_before_wrap();
+                                    let key = ui.id().with("april");
+                                    let (now, pointer) =
+                                        ui.input(|i| (i.time, i.pointer.hover_pos()));
+                                    let mut state = ui.data(|d| d.get_temp::<(f64, bool)>(key));
+                                    if state.is_none() && pointer.is_some_and(|p| rect.contains(p))
+                                    {
+                                        state = Some((now, false));
+                                    }
+                                    if let Some((start, mut right)) = state
+                                        && now - start < 2.5
+                                    {
+                                        let target = |right: bool| {
+                                            egui::Rect::from_min_size(
+                                                rect.min
+                                                    + egui::vec2(
+                                                        if right { width - 144. } else { 0. },
+                                                        0.,
+                                                    ),
+                                                egui::vec2(144., 34.),
+                                            )
+                                        };
+                                        if pointer
+                                            .is_some_and(|p| target(right).expand(8.).contains(p))
+                                        {
+                                            right = !right;
+                                        }
+                                        ui.data_mut(|d| d.insert_temp(key, (start, right)));
+                                        ui.ctx().request_repaint_after(
+                                            std::time::Duration::from_secs_f64(2.5 - (now - start)),
+                                        );
+                                        return ui
+                                            .put(target(right), primary(palette, label))
+                                            .clicked();
+                                    }
+                                }
+                                ui.add_enabled(ready, primary(palette, label).min_size(button_size))
+                                    .clicked()
+                            },
+                        )
+                        .inner;
+                    if ready && (clicked || (enter && !setup)) {
+                        let secret = std::mem::take(&mut self.login_input);
+                        if setup {
+                            self.change_session(Command::Setup {
+                                startup,
+                                name: self.setup_name.clone(),
+                                secret,
+                                confirmed_reset: reset_required && self.confirmed_reset,
+                            });
+                        } else {
+                            self.change_session(Command::SignIn(secret));
+                        }
+                    }
+                    // Reserve the same space while idle, signing in, and displaying a rejection.
+                    let (status_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(width, 46.0), Sense::hover());
+                    let message = if self.session_pending {
+                        Some((tr(Text::PleaseWait).to_owned(), palette.muted))
+                    } else {
+                        self.error
+                            .as_ref()
+                            .map(|error| (error.localized(language), palette.danger))
+                    };
+                    if let Some((message, color)) = message {
+                        let mut status = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("sign-in-status")
+                                .max_rect(status_rect)
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        status.set_clip_rect(ui.clip_rect().intersect(status_rect));
+                        status
+                            .add(egui::Label::new(RichText::new(&message).color(color)).wrap())
+                            .on_hover_text(message);
+                    }
+                });
             });
     }
 
@@ -381,6 +437,17 @@ impl App {
                 .as_ref()
                 .ok()
                 .and_then(|users| users.get(update.account.as_ref()?));
+            if !actor.is_some_and(|u| u.role != Role::Developer) {
+                self.archive_open = false;
+                self.deleting = None;
+            }
+            if self
+                .selected
+                .is_some_and(|id| !update.board.tasks.contains_key(&id))
+            {
+                self.selected = None;
+                self.deleting = None;
+            }
             if !actor.is_some_and(|user| user.role == Role::Lead) {
                 self.manage_users = false;
                 self.account_draft = None;
@@ -427,14 +494,13 @@ impl App {
             .inner_margin(Margin::symmetric(workspace_margin(ui.ctx()).left, 8))
             .fill(palette.surface)
             .show(ui, |ui| {
-                let compact = ui.available_width() < 1120.0;
                 let row_height = 92.0;
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), row_height),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.label(wordmark(palette, 27.0));
-                        let reserved = if compact { 188.0 } else { 580.0 };
+                        let reserved = 610.;
                         let width =
                             (ui.available_width() - reserved).clamp(240.0, 630.0) * 2.0 / 3.0;
                         self.upcoming_widget(ui, &update.board, &user.id, today, width);
@@ -474,7 +540,7 @@ impl App {
                                         .on_hover_text(role);
                                     },
                                 );
-                                if !compact {
+                                {
                                     ui.add_space(12.0);
                                     self.session_controls(ui, user, update, today);
                                 }
@@ -482,8 +548,12 @@ impl App {
                         );
                     },
                 );
-                if compact {
-                    ui.horizontal_wrapped(|ui| self.session_controls(ui, user, update, today));
+                if season::holiday(today, language) == Some(Holiday::Winter) {
+                    season::lights(
+                        ui.painter(),
+                        ui.min_rect().translate(egui::vec2(0., -5.)),
+                        false,
+                    );
                 }
             });
     }
@@ -651,6 +721,10 @@ impl App {
             Some((tr(Text::Settings), true)),
             |ui| {
                 ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("{} {}", tr(Text::Version), DISPLAY_VERSION))
+                        .color(palette.muted),
+                );
                 ui.strong(tr(Text::Theme));
                 ui.horizontal_wrapped(|ui| {
                     for theme in Theme::ALL {
@@ -703,6 +777,7 @@ impl App {
     fn open_task(&mut self, id: u64, ctx: &Context, origin: egui::Pos2) {
         motion::open(ctx, TASK_DIALOG, origin);
         self.calendar = None;
+        self.deleting = None;
         self.selected = Some(id);
         self.deadline = None;
         self.comment.clear();
@@ -800,6 +875,14 @@ impl App {
                         motion::open(ui.ctx(), CREATE_DIALOG, button.rect.center());
                         self.create = true;
                         self.create_saved = false;
+                        self.error = None;
+                    }
+                }
+                if actor.role != Role::Developer {
+                    let b = ui.button(format!("{} ({})", tr(Text::Archive), board.archive.len()));
+                    if b.clicked() {
+                        motion::open(ui.ctx(), "archive", b.rect.center());
+                        self.archive_open = true;
                         self.error = None;
                     }
                 }
@@ -1132,6 +1215,33 @@ impl App {
                 });
             });
             ui.label(RichText::new(&task.title).size(23.0).strong());
+            if task.can_manage(actor) {
+                ui.add_enabled_ui(can_save, |ui| {
+                    ui.horizontal(|ui| {
+                        let (id, revision) = (task.id, task.revision);
+                        if self.deleting == Some((id, revision)) {
+                            if ui
+                                .button(
+                                    RichText::new(tr(Text::ConfirmDelete)).color(palette.danger),
+                                )
+                                .clicked()
+                            {
+                                self.save(Action::Delete { task: id, revision }, AfterSave::Board);
+                            }
+                            if ui.button(tr(Text::Cancel)).clicked() {
+                                self.deleting = None;
+                            }
+                        } else {
+                            if ui.button(tr(Text::ToArchive)).clicked() {
+                                self.save(Action::Archive { task: id, revision }, AfterSave::Board);
+                            }
+                            if ui.button(tr(Text::Delete)).clicked() {
+                                self.deleting = Some((id, revision));
+                            }
+                        }
+                    })
+                });
+            }
             ui.label(
                 RichText::new(Text::TaskAuthor.format(language, &[&task.author]))
                     .color(palette.muted),
@@ -1516,9 +1626,19 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let palette = self.preferences.theme.palette();
+        let zoom = ctx.zoom_factor();
+        let target = (ctx.content_rect().width() * zoom / 1152.).clamp(0.8, 1.);
+        if (target - zoom).abs() > 0.001 {
+            ctx.set_zoom_factor(target);
+        }
         self.receive(ctx);
         let now = Local::now();
         let today = now.date_naive();
+        if self.style_date != today {
+            self.style_date = today;
+            self.preferences.install(ctx);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(30));
         let latest = self.latest.take();
         let actor = latest.as_ref().and_then(|update| {
             if self.session_pending {
@@ -1539,15 +1659,78 @@ impl eframe::App for App {
             )
             .show(ctx, |ui| {
                 if let (Some(update), Some(actor)) = (&latest, actor) {
-                    self.board(ui, &update.board, update, actor, now);
+                    let height = ui.available_height().max(430.);
+                    ScrollArea::vertical()
+                        .id_salt("workspace")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_height(height);
+                            if let Some(h) = season::holiday(today, self.preferences.language)
+                                && !matches!(h, Holiday::Winter | Holiday::April)
+                            {
+                                season::draw(ui, self.preferences, h, false);
+                                ui.add_space(44.);
+                            }
+                            self.board(ui, &update.board, update, actor, now);
+                        });
                 } else {
+                    let holiday = season::holiday(today, self.preferences.language);
+                    season::login_background(ui, self.preferences, holiday);
+                    if holiday.is_some() {
+                        ui.add_space(44.);
+                    }
                     self.show_sign_in(ui, latest.as_ref());
                 }
             });
         if self.settings_open {
             self.settings_modal(ctx);
         } else if let (Some(update), Some(actor)) = (&latest, actor) {
-            if self.calendar.is_some() {
+            if self.archive_open && actor.role != Role::Developer {
+                let lang = self.preferences.language;
+                let r = show_dialog(
+                    ctx,
+                    "archive",
+                    570.,
+                    Some((Text::Archive.get(lang), true)),
+                    |ui| {
+                        self.message(ui, update);
+                        if update.board.archive.is_empty() {
+                            ui.label(Text::EmptyArchive.get(lang));
+                        }
+                        for task in update.board.archive.values().rev() {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        task.can_manage(actor)
+                                            && self.pending.is_none()
+                                            && update.sync_error.is_none(),
+                                        Button::new(Text::RestoreTask.get(lang)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.save(
+                                        Action::Restore {
+                                            task: task.id,
+                                            revision: task.revision,
+                                        },
+                                        AfterSave::Board,
+                                    );
+                                }
+                                ui.label(format!(
+                                    "#{} · {} · {}",
+                                    task.id,
+                                    task.status.label(lang),
+                                    task.title
+                                ));
+                            });
+                            ui.separator();
+                        }
+                    },
+                );
+                if motion::dismiss(ctx, "archive", r.should_close()) {
+                    self.archive_open = false;
+                }
+            } else if self.calendar.is_some() {
                 self.calendar_modal(ctx, update, actor, today);
             } else if self.manage_users && actor.role == Role::Lead {
                 self.users_modal(ctx, update);
@@ -1641,12 +1824,20 @@ fn show_dialog<R>(
                 ui.separator();
             }
             let header_height = if title.is_some() { 38.0 } else { 0.0 };
-            ScrollArea::vertical()
+            let result = ScrollArea::vertical()
                 .id_salt("dialog-content")
                 .max_height((viewport.y - 76.0 - header_height).max(160.0))
                 .auto_shrink([false, true])
                 .show(ui, content)
-                .inner
+                .inner;
+            if season::today(Preferences::current(ctx).language) == Some(Holiday::Winter) {
+                season::lights(
+                    &ui.painter().with_clip_rect(ctx.content_rect()),
+                    ui.min_rect().expand(13.),
+                    true,
+                );
+            }
+            result
         })
 }
 
@@ -1937,6 +2128,7 @@ mod tests {
         for (size, theme, all_fit) in [
             ([960.0, 540.0], Theme::Light, true),
             ([1280.0, 720.0], Theme::Dark, true),
+            ([1152.0, 648.0], Theme::Alucard, true),
             ([1920.0, 1080.0], Theme::Light, true),
             ([1440.0, 900.0], Theme::Dracula, true),
             ([1920.0, 1200.0], Theme::Dark, true),
@@ -2137,7 +2329,11 @@ mod tests {
             })
         };
         let early = panel(&draw(0.10, Vec::new())).unwrap();
-        let settled = panel(&draw(0.31, Vec::new())).unwrap();
+        let settled_frame = draw(0.31, Vec::new());
+        assert!(settled_frame.shapes.iter().any(|item| matches!(
+            &item.shape, egui::Shape::Text(t) if t.galley.text() == format!("Версия {DISPLAY_VERSION}")
+        )));
+        let settled = panel(&settled_frame).unwrap();
         assert!(early.0.distance(origin) < settled.0.distance(origin));
         assert!(early.1 < settled.1);
         let _ = draw(

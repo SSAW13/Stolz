@@ -27,7 +27,7 @@ Close the old app on all computers, back up `users.txt` and `board-data/`, then 
 
 ## Interface settings
 
-The gear button opens settings from the sign-in screen and the board. Choose Light, Dark, or Dracula Edition, then select a language. English, Russian, Spanish, and German are available. Changes apply immediately and are saved in the current computer user's profile. The bottom of the settings window explains the name and lists the creator and the project's GitHub link.
+The gear button opens settings from the sign-in screen and the board. Choose Light, Dark, Dracula Edition, or Alucard, then select a language. English, Russian, Spanish, and German are available. Changes apply immediately and are saved in the current computer user's profile. The bottom of the settings window explains the name and lists the creator and the project's GitHub link.
 
 ## Working with tasks
 
@@ -38,6 +38,9 @@ The gear button opens settings from the sign-in screen and the board. Choose Lig
 | Move a card between adjacent working columns | Yes | Yes | Only their own cards |
 | Move a card from review to done or return it to review | Yes | Yes | |
 | Add a comment | Yes | Yes | Yes |
+| Archive, restore or delete an idea or completed task | Yes | Yes | |
+
+Update all clients to 1.1 before using these actions. Older versions cannot read the new journal events. Restore returns an archived card to its original column with its details intact. Deletion requires confirmation and leaves prior journal entries in place.
 
 The columns are **Ideas → Assigned → In progress → In review → Done**. A card created without an assignee starts in **Ideas**. Assigning it for the first time moves it to **Assigned**. Use the buttons inside a card or drag it to an adjacent column to move it through the workflow. Click a card to open it. The title and description are set at creation, and follow-up details go in comments. Search matches the card number, title, description, and assignee. **My tasks** filters the board to cards assigned to the current user.
 

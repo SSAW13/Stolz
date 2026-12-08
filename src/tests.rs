@@ -825,3 +825,93 @@ fn calendar_and_validation_are_localized_in_all_four_languages() {
         );
     }
 }
+
+#[test]
+fn archive_permissions_revisions_and_replay() {
+    let dir = Fixture::new();
+    let lead = dir.store("lead");
+    let aide = dir.store("aide");
+    let dev = dir.store("dev1");
+    let mut b = Board::default();
+    save(&lead, &mut b, create(None));
+    let archive = Action::Archive {
+        task: 1,
+        revision: 1,
+    };
+    reject(&dev, &mut b, archive.clone());
+    reject(
+        &dev,
+        &mut b,
+        Action::Delete {
+            task: 1,
+            revision: 1,
+        },
+    );
+    save(&aide, &mut b, archive.clone());
+    assert!(b.tasks.is_empty());
+    let restore = Action::Restore {
+        task: 1,
+        revision: 2,
+    };
+    reject(&dev, &mut b, restore.clone());
+    save(&lead, &mut b, restore);
+    assert_eq!(b.tasks[&1].status, Status::Idea);
+    reject(&lead, &mut b, archive);
+    save(
+        &aide,
+        &mut b,
+        Action::Delete {
+            task: 1,
+            revision: 3,
+        },
+    );
+    save(&lead, &mut b, create(Some("dev1")));
+    reject(
+        &lead,
+        &mut b,
+        Action::Archive {
+            task: 5,
+            revision: 5,
+        },
+    );
+    reject(
+        &aide,
+        &mut b,
+        Action::Delete {
+            task: 5,
+            revision: 5,
+        },
+    );
+    for (revision, to) in [(5, Status::Doing), (6, Status::Review), (7, Status::Done)] {
+        save(
+            &lead,
+            &mut b,
+            Action::Move {
+                task: 5,
+                revision,
+                to,
+            },
+        );
+    }
+    save(
+        &lead,
+        &mut b,
+        Action::Archive {
+            task: 5,
+            revision: 8,
+        },
+    );
+    let mut reloaded = Arc::new(Board::default());
+    assert!(lead.snapshot(&mut reloaded).unwrap().1.is_none());
+    assert!(reloaded.tasks.is_empty());
+    assert_eq!(reloaded.archive.len(), 1);
+    save(
+        &aide,
+        Arc::make_mut(&mut reloaded),
+        Action::Restore {
+            task: 5,
+            revision: 9,
+        },
+    );
+    assert_eq!(reloaded.tasks[&5].status, Status::Done);
+}

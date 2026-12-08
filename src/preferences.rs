@@ -16,22 +16,28 @@ pub enum Theme {
     Light,
     Dark,
     Dracula,
+    Alucard,
 }
 
 impl Theme {
-    pub const ALL: [Self; 3] = [Self::Light, Self::Dark, Self::Dracula];
+    pub const ALL: [Self; 4] = [Self::Light, Self::Dark, Self::Dracula, Self::Alucard];
+
+    pub fn is_light(self) -> bool {
+        matches!(self, Self::Light | Self::Alucard)
+    }
 
     pub fn name(self, language: Language) -> &'static str {
         match self {
             Self::Light => Text::Light,
             Self::Dark => Text::Dark,
             Self::Dracula => Text::Dracula,
+            Self::Alucard => Text::Alucard,
         }
         .get(language)
     }
 
     pub fn palette(self) -> Palette {
-        match self {
+        let mut palette = match self {
             Self::Light => Palette {
                 background: rgb(0xf3f5f9),
                 surface: Color32::WHITE,
@@ -74,6 +80,28 @@ impl Theme {
                     (rgb(0x233e34), rgb(0x9cdbb9)),
                 ],
             },
+            // Alucard Classic (https://draculatheme.com/spec) with tinted status backgrounds.
+            Self::Alucard => Palette {
+                background: rgb(0xfffbeb),
+                surface: rgb(0xefeddc),
+                ink: rgb(0x1f1f1f),
+                muted: rgb(0x6c664b),
+                border: rgb(0xbcbab3),
+                accent: rgb(0x644ac9),
+                on_accent: Color32::WHITE,
+                danger: rgb(0xcb3a2a),
+                success: rgb(0x14710a),
+                input: rgb(0xece9df),
+                selection: rgb(0xcfcfde),
+                today: rgb(0xffdfd8),
+                statuses: [
+                    (rgb(0xebe4fc), rgb(0x644ac9)),
+                    (rgb(0xdceef4), rgb(0x036a96)),
+                    (rgb(0xffe6ce), rgb(0xa34d14)),
+                    (rgb(0xf9dfe9), rgb(0xa3144d)),
+                    (rgb(0xdff1d7), rgb(0x14710a)),
+                ],
+            },
             Self::Dracula => Palette {
                 background: rgb(0x282a36),
                 surface: rgb(0x303342),
@@ -95,7 +123,18 @@ impl Theme {
                     (rgb(0x344b42), rgb(0x50fa7b)),
                 ],
             },
+        };
+        if crate::season::today(Language::Russian) == Some(crate::season::Holiday::March) {
+            palette.accent = if self.is_light() {
+                rgb(0xb31c62)
+            } else {
+                rgb(0xff95c2)
+            };
+            palette.selection = palette.selection.lerp_to_gamma(palette.accent, 0.22);
+            palette.background = palette.background.lerp_to_gamma(palette.accent, 0.09);
+            palette.surface = palette.surface.lerp_to_gamma(palette.accent, 0.05);
         }
+        palette
     }
 }
 
@@ -150,9 +189,10 @@ impl Preferences {
     pub fn install(self, ctx: &Context) {
         ctx.data_mut(|data| data.insert_temp(Id::new("preferences"), self));
         let palette = self.theme.palette();
-        let (theme, mut visuals) = match self.theme {
-            Theme::Light => (egui::Theme::Light, egui::Visuals::light()),
-            Theme::Dark | Theme::Dracula => (egui::Theme::Dark, egui::Visuals::dark()),
+        let (theme, mut visuals) = if self.theme.is_light() {
+            (egui::Theme::Light, egui::Visuals::light())
+        } else {
+            (egui::Theme::Dark, egui::Visuals::dark())
         };
         visuals.override_text_color = Some(palette.ink);
         visuals.weak_text_color = Some(palette.muted);
@@ -249,6 +289,7 @@ mod tests {
         for (theme, language) in [
             (Theme::Dark, Language::Spanish),
             (Theme::Dracula, Language::German),
+            (Theme::Alucard, Language::Russian),
         ] {
             let settings = Preferences { theme, language };
             settings.write(&path).unwrap();
@@ -260,14 +301,17 @@ mod tests {
     #[test]
     fn switching_themes_updates_the_active_egui_style() {
         let ctx = Context::default();
-        for theme in [Theme::Dark, Theme::Dracula, Theme::Light] {
+        for theme in Theme::ALL {
             let settings = Preferences {
                 theme,
                 language: Language::English,
             };
             settings.install(&ctx);
             let style = ctx.style();
-            assert_eq!(style.visuals.dark_mode, theme != Theme::Light);
+            assert_eq!(
+                style.visuals.dark_mode,
+                matches!(theme, Theme::Dark | Theme::Dracula)
+            );
             assert_eq!(style.visuals.panel_fill, theme.palette().background);
             assert_eq!(style.visuals.hyperlink_color, theme.palette().accent);
             assert_eq!(Preferences::current(&ctx), settings);
