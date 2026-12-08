@@ -27,7 +27,7 @@ Cierra la aplicación anterior en todos los equipos, guarda una copia de segurid
 
 ## Ajustes de la interfaz
 
-El botón con el engranaje abre los ajustes desde la pantalla de inicio de sesión y desde el tablero. Puedes elegir el tema Claro, Oscuro, Dracula Edition o Alucard y cambiar el idioma. Están disponibles el español, el inglés, el ruso y el alemán. Los cambios se aplican de inmediato y se guardan en el perfil del usuario del equipo. En la parte inferior se explica el origen del nombre y aparecen el autor y el enlace al proyecto en GitHub.
+El botón con el engranaje abre los ajustes desde la pantalla de inicio de sesión y desde el tablero. Puedes elegir el tema Claro, Oscuro, Dracula Edition o Alucard Edition y cambiar el idioma. Están disponibles el español, el inglés, el ruso y el alemán. Los cambios se aplican de inmediato y se guardan en el perfil del usuario del equipo. En la parte inferior se explica el origen del nombre y aparecen el autor y el enlace al proyecto en GitHub.
 
 ## Trabajo con tareas
 
@@ -90,3 +90,7 @@ Tras la primera descarga de dependencias, puedes compilar con `--offline`. La ap
 - `third-party/` contiene los avisos y las licencias de los componentes de terceros.
 
 Git ignora `users.txt`, los archivos de trabajo y los registros de la carpeta compartida, el directorio de compilación `target/` y los ejecutables `Kanban.exe` y `kanban-linux` de la raíz del repositorio.
+
+## Licencia
+
+Stolz Kanban se distribuye bajo la licencia [GNU Affero General Public License v3.0](../LICENSE) (`AGPL-3.0-only`).

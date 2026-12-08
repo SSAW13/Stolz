@@ -27,7 +27,7 @@ Schließe die alte Anwendung auf allen Rechnern, sichere `users.txt` und `board-
 
 ## Einstellungen
 
-Das Zahnrad öffnet die Einstellungen auf dem Anmeldebildschirm und auf dem Board. Dort kannst du das helle oder dunkle Design, Dracula Edition oder Alucard und anschließend die Sprache wählen. Deutsch, Englisch, Russisch und Spanisch stehen zur Verfügung. Änderungen gelten sofort und werden im Benutzerprofil des Rechners gespeichert. Unten stehen die Herkunft des Namens, der Entwickler und der Link zum GitHub-Projekt.
+Das Zahnrad öffnet die Einstellungen auf dem Anmeldebildschirm und auf dem Board. Dort kannst du das helle oder dunkle Design, Dracula Edition oder Alucard Edition und anschließend die Sprache wählen. Deutsch, Englisch, Russisch und Spanisch stehen zur Verfügung. Änderungen gelten sofort und werden im Benutzerprofil des Rechners gespeichert. Unten stehen die Herkunft des Namens, der Entwickler und der Link zum GitHub-Projekt.
 
 ## Mit Aufgaben arbeiten
 
@@ -90,3 +90,7 @@ Nach dem ersten Download der Abhängigkeiten kann der Build mit `--offline` ausg
 - `third-party/` enthält Hinweise und Lizenzen für Drittanbieterkomponenten.
 
 Git ignoriert `users.txt`, die Arbeitsdateien und Journale der Freigabe, den Build-Ordner `target/` sowie die fertigen Dateien `Kanban.exe` und `kanban-linux` im Stammverzeichnis des Repositorys.
+
+## Lizenz
+
+Stolz Kanban steht unter der [GNU Affero General Public License v3.0](../LICENSE) (`AGPL-3.0-only`).

@@ -25,11 +25,8 @@ use crate::{
 };
 
 const BRAND_NAME: &str = "Stolz";
-const DISPLAY_VERSION: &str = concat!(
-    env!("CARGO_PKG_VERSION_MAJOR"),
-    ".",
-    env!("CARGO_PKG_VERSION_MINOR")
-);
+const DISPLAY_VERSION: &str = env!("CARGO_PKG_VERSION");
+const APRIL_DIALOG: &str = "april-rickroll";
 const DISPLAY_FONT: &str = "Montserrat Bold";
 const LANE_GAP: f32 = 12.0;
 const LANE_PADDING: i8 = 10;
@@ -79,6 +76,71 @@ struct DeadlineDraft {
     date: String,
 }
 
+// https://media.giphy.com/media/Vuw9m5wXviFIQ/giphy.gif
+// Decode only while the April dialog is open. Keep one frame on the GPU.
+struct Rickroll {
+    frames: Vec<image::Frame>,
+    texture: egui::TextureHandle,
+    index: usize,
+    next_frame: f64,
+}
+
+impl Rickroll {
+    fn new(ctx: &Context) -> Self {
+        use image::AnimationDecoder;
+        let gif = std::io::Cursor::new(include_bytes!("rickroll.gif").as_slice());
+        let frames = image::codecs::gif::GifDecoder::new(gif)
+            .expect("bundled Rickroll GIF")
+            .into_frames()
+            .collect_frames()
+            .expect("valid Rickroll frames");
+        let texture = ctx.load_texture(
+            "rickroll",
+            Self::pixels(&frames[0]),
+            egui::TextureOptions::LINEAR,
+        );
+        let next_frame = ctx.input(|i| i.time) + Self::delay(&frames[0]);
+        Self {
+            frames,
+            texture,
+            index: 0,
+            next_frame,
+        }
+    }
+
+    fn pixels(frame: &image::Frame) -> egui::ColorImage {
+        let pixels = frame.buffer();
+        egui::ColorImage::from_rgba_unmultiplied(
+            [pixels.width() as usize, pixels.height() as usize],
+            pixels,
+        )
+    }
+
+    fn delay(frame: &image::Frame) -> f64 {
+        let (ms, divisor) = frame.delay().numer_denom_ms();
+        if ms == 0 {
+            0.1
+        } else {
+            f64::from(ms) / f64::from(divisor) / 1000.
+        }
+    }
+
+    fn show(&mut self, ui: &mut Ui) {
+        let now = ui.input(|i| i.time);
+        if now >= self.next_frame {
+            self.index = (self.index + 1) % self.frames.len();
+            let frame = &self.frames[self.index];
+            self.texture
+                .set(Self::pixels(frame), egui::TextureOptions::LINEAR);
+            self.next_frame = now + Self::delay(frame);
+        }
+        let size = self.texture.size_vec2();
+        ui.image((self.texture.id(), size * (ui.available_width() / size.x)));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(self.next_frame - now));
+    }
+}
+
 pub struct App {
     commands: Sender<Command>,
     inbox: Receiver<Update>,
@@ -100,6 +162,7 @@ pub struct App {
     selected: Option<u64>,
     deadline: Option<DeadlineDraft>,
     calendar: Option<Calendar>,
+    rickroll: Option<Rickroll>,
     settings_open: bool,
     preferences: Preferences,
     settings_error: Option<AppError>,
@@ -147,6 +210,7 @@ impl App {
             selected: None,
             deadline: None,
             calendar: None,
+            rickroll: None,
             settings_open: false,
             preferences,
             settings_error: None,
@@ -162,6 +226,7 @@ impl App {
             self.error = Some(Text::RestartSignIn.into());
             return;
         }
+        self.rickroll = None;
         self.session_pending = true;
         self.error = None;
         self.search.clear();
@@ -306,13 +371,14 @@ impl App {
                         tr(Text::SignIn)
                     };
                     let button_size = egui::vec2(width, 34.0);
-                    let prank = ready && !setup && season::today(language) == Some(Holiday::April);
+                    let april = !setup
+                        && season::holiday(self.style_date, language) == Some(Holiday::April);
                     let clicked = ui
                         .allocate_ui_with_layout(
                             button_size,
                             Layout::left_to_right(Align::Center).with_main_align(Align::Center),
                             |ui| {
-                                if prank {
+                                if ready && april {
                                     let rect = ui.available_rect_before_wrap();
                                     let key = ui.id().with("april");
                                     let (now, pointer) =
@@ -354,7 +420,17 @@ impl App {
                             },
                         )
                         .inner;
-                    if ready && (clicked || (enter && !setup)) {
+                    if april {
+                        let button = ui.add_enabled(
+                            !self.session_pending,
+                            Button::new(tr(Text::AprilSignIn)).min_size(button_size),
+                        );
+                        if button.clicked() {
+                            motion::open(ui.ctx(), APRIL_DIALOG, button.rect.center());
+                            self.rickroll = Some(Rickroll::new(ui.ctx()));
+                        }
+                    }
+                    if self.rickroll.is_none() && ready && (clicked || (enter && !setup)) {
                         let secret = std::mem::take(&mut self.login_input);
                         if setup {
                             self.change_session(Command::Setup {
@@ -717,30 +793,38 @@ impl App {
         let response = show_dialog(
             ctx,
             SETTINGS_DIALOG,
-            430.0,
+            560.0,
             Some((tr(Text::Settings), true)),
             |ui| {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!("{} {}", tr(Text::Version), DISPLAY_VERSION))
-                        .color(palette.muted),
-                );
+                ui.spacing_mut().item_spacing.y = 10.0;
                 ui.strong(tr(Text::Theme));
-                ui.horizontal_wrapped(|ui| {
-                    for theme in Theme::ALL {
-                        ui.selectable_value(&mut preferences.theme, theme, theme.name(language));
+                ui.columns(Theme::ALL.len(), |columns| {
+                    for (column, theme) in columns.iter_mut().zip(Theme::ALL) {
+                        let button =
+                            Button::selectable(preferences.theme == theme, theme.name(language));
+                        if column
+                            .add_sized([column.available_width(), 34.0], button)
+                            .clicked()
+                        {
+                            preferences.theme = theme;
+                        }
                     }
                 });
-
-                ui.add_space(8.0);
-                ui.strong(tr(Text::Language));
-                ComboBox::from_id_salt("app-language")
-                    .selected_text(preferences.language.name())
-                    .show_ui(ui, |ui| {
-                        for choice in Language::ALL {
-                            ui.selectable_value(&mut preferences.language, choice, choice.name());
-                        }
-                    });
+                ui.horizontal(|ui| {
+                    ui.strong(tr(Text::Language));
+                    ComboBox::from_id_salt("app-language")
+                        .width(185.)
+                        .selected_text(preferences.language.name())
+                        .show_ui(ui, |ui| {
+                            for choice in Language::ALL {
+                                ui.selectable_value(
+                                    &mut preferences.language,
+                                    choice,
+                                    choice.name(),
+                                );
+                            }
+                        });
+                });
                 if let Some(error) = &self.settings_error {
                     ui.label(RichText::new(error.localized(language)).color(palette.danger));
                 }
@@ -755,6 +839,18 @@ impl App {
                     tr(Text::ProjectGitHub),
                     "https://github.com/SSAW13/local-kanban/tree/master",
                 );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} {}", tr(Text::Version), DISPLAY_VERSION))
+                            .color(palette.muted),
+                    );
+                    ui.separator();
+                    ui.hyperlink_to(
+                        format!("{} AGPL v3", tr(Text::License)),
+                        "https://www.gnu.org/licenses/agpl-3.0.html",
+                    );
+                });
             },
         );
         if self.preferences != preferences {
@@ -1635,6 +1731,7 @@ impl eframe::App for App {
         let now = Local::now();
         let today = now.date_naive();
         if self.style_date != today {
+            self.rickroll = None;
             self.style_date = today;
             self.preferences.install(ctx);
         }
@@ -1682,7 +1779,15 @@ impl eframe::App for App {
                     self.show_sign_in(ui, latest.as_ref());
                 }
             });
-        if self.settings_open {
+        if let Some(animation) = &mut self.rickroll {
+            let response =
+                show_dialog(ctx, APRIL_DIALOG, 360., Some(("Rick Astley", true)), |ui| {
+                    animation.show(ui)
+                });
+            if motion::dismiss(ctx, APRIL_DIALOG, response.should_close()) {
+                self.rickroll = None;
+            }
+        } else if self.settings_open {
             self.settings_modal(ctx);
         } else if let (Some(update), Some(actor)) = (&latest, actor) {
             if self.archive_open && actor.role != Role::Developer {
@@ -1824,9 +1929,15 @@ fn show_dialog<R>(
                 ui.separator();
             }
             let header_height = if title.is_some() { 38.0 } else { 0.0 };
+            let content_height = (viewport.y - 76.0 - header_height).max(160.0);
+            if id == SETTINGS_DIALOG {
+                // Ignore the previous frame's animated area size when measuring settings.
+                ui.set_max_height(viewport.y - 76.0);
+                ui.set_min_height(360.0_f32.min(viewport.y - 76.0));
+            }
             let result = ScrollArea::vertical()
                 .id_salt("dialog-content")
-                .max_height((viewport.y - 76.0 - header_height).max(160.0))
+                .max_height(content_height)
                 .auto_shrink([false, true])
                 .show(ui, content)
                 .inner;
@@ -2333,6 +2444,9 @@ mod tests {
         assert!(settled_frame.shapes.iter().any(|item| matches!(
             &item.shape, egui::Shape::Text(t) if t.galley.text() == format!("Версия {DISPLAY_VERSION}")
         )));
+        assert!(settled_frame.shapes.iter().any(|item| matches!(
+            &item.shape, egui::Shape::Text(t) if t.galley.text() == "Лицензия AGPL v3"
+        )));
         let settled = panel(&settled_frame).unwrap();
         assert!(early.0.distance(origin) < settled.0.distance(origin));
         assert!(early.1 < settled.1);
@@ -2351,6 +2465,83 @@ mod tests {
         assert!(closing.1 < settled.1);
         let _ = draw(0.54, Vec::new());
         assert!(!app.settings_open);
+    }
+
+    #[test]
+    fn april_button_plays_gif_without_starting_a_session() {
+        let ctx = Context::default();
+        let mut app = App::new(
+            ctx.clone(),
+            Err(Text::NoAppFolder.into()),
+            Preferences::default(),
+        );
+        let update = Update {
+            account: None,
+            startup: Ok(Startup::Ready),
+            users: Ok(Default::default()),
+            accounts_revision: None,
+            users_without_login: Default::default(),
+            board: Default::default(),
+            sync_error: None,
+            saved: None,
+            account_saved: None,
+            session_changed: false,
+        };
+        let draw = |app: &mut App, events| {
+            let frame = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1152., 648.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| app.show_sign_in(ui, Some(&update)));
+                },
+            );
+            frame.shapes.iter().find_map(|item| match &item.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Войти без данных" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        };
+        app.style_date = NaiveDate::from_ymd_opt(2027, 3, 31).unwrap();
+        draw(&mut app, vec![]);
+        assert!(draw(&mut app, vec![]).is_none());
+        app.style_date = app.style_date.succ_opt().unwrap();
+        draw(&mut app, vec![]);
+        let pos = draw(&mut app, vec![]).unwrap();
+        for pressed in [true, false] {
+            draw(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(!app.session_pending);
+        let animation = app.rickroll.as_mut().unwrap();
+        assert!(animation.frames.len() > 1);
+        let _ = ctx.run(
+            egui::RawInput {
+                time: Some(animation.next_frame + 0.1),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| animation.show(ui));
+            },
+        );
+        assert_eq!(animation.index, 1);
     }
 
     #[test]

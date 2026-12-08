@@ -27,7 +27,7 @@ Close the old app on all computers, back up `users.txt` and `board-data/`, then 
 
 ## Interface settings
 
-The gear button opens settings from the sign-in screen and the board. Choose Light, Dark, Dracula Edition, or Alucard, then select a language. English, Russian, Spanish, and German are available. Changes apply immediately and are saved in the current computer user's profile. The bottom of the settings window explains the name and lists the creator and the project's GitHub link.
+The gear button opens settings from the sign-in screen and the board. Choose Light, Dark, Dracula Edition, or Alucard Edition, then select a language. English, Russian, Spanish, and German are available. Changes apply immediately and are saved in the current computer user's profile. The bottom of the settings window explains the name and lists the creator and the project's GitHub link.
 
 ## Working with tasks
 
@@ -90,3 +90,7 @@ Once dependencies have been downloaded, builds can run with `--offline`. The app
 - `third-party/` contains notices and licenses for third-party components.
 
 Git ignores `users.txt`, the shared folder's working files and journals, the `target/` build directory, and the prebuilt `Kanban.exe` and `kanban-linux` at the repository root.
+
+## License
+
+Stolz Kanban is distributed under the [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`).

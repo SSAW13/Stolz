@@ -52,12 +52,12 @@ jobs:
       - name: Package Linux
         if: github.ref_type == 'tag' && runner.os == 'Linux'
         shell: bash
-        run: tar -czf kanban-linux-x64.tar.gz -C target/release kanban-board -C "$GITHUB_WORKSPACE" README.md third-party
+        run: tar -czf kanban-linux-x64.tar.gz -C target/release kanban-board -C "$GITHUB_WORKSPACE" README.md LICENSE third-party
 
       - name: Package Windows
         if: github.ref_type == 'tag' && runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path target/release/kanban-board.exe,README.md,third-party -DestinationPath kanban-windows-x64.zip
+        run: Compress-Archive -Path target/release/kanban-board.exe,README.md,LICENSE,third-party -DestinationPath kanban-windows-x64.zip
 
       - uses: actions/upload-artifact@v7
         if: github.ref_type == 'tag'

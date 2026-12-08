@@ -146,22 +146,19 @@ pub fn login_background(ui: &Ui, prefs: Preferences, holiday: Option<Holiday>) {
     let scale = ((space - 28.) / 216.)
         .min((r.height() - 140.) / 270.)
         .min(1.65);
-    if scale > 0. && matches!(prefs.theme, Theme::Dracula | Theme::Alucard) {
+    if holiday == Some(Halloween)
+        && scale > 0.
+        && matches!(prefs.theme, Theme::Dracula | Theme::Alucard)
+    {
         let center = r.right_center() - vec2(space * 0.5, 0.);
-        portrait(
-            ui.painter(),
-            center,
-            scale,
-            prefs.theme,
-            holiday == Some(Halloween),
-        );
+        portrait(ui.painter(), center, scale, prefs.theme, true);
     }
     if let Some(h) = holiday {
         draw(ui, prefs, h, true);
     }
 }
 
-fn portrait(p: &Painter, c: Pos2, s: f32, theme: Theme, halloween: bool) {
+fn portrait(p: &Painter, c: Pos2, s: f32, theme: Theme, show_eyes: bool) {
     let dracula = theme == Theme::Dracula;
     let (moon, cloak, detail) = if dracula {
         (rgb(0x75619d), rgb(0x161426), rgb(0x392946))
@@ -203,7 +200,7 @@ fn portrait(p: &Painter, c: Pos2, s: f32, theme: Theme, halloween: bool) {
             mirror(&[(7., 9.), (41., -36.), (84., -59.), (54., 27.)], cloak);
             mirror(&[(15., 3.), (68., -45.), (42., -6.)], detail);
             mirror(&[(0., -73.), (21., -91.), (33., -94.), (24., -59.)], cloak);
-            if halloween {
+            if show_eyes {
                 mirror(&[(5., -49.), (18., -54.), (13., -48.)], rgb(0xff526d));
             }
         } else {
@@ -231,6 +228,46 @@ fn portrait(p: &Painter, c: Pos2, s: f32, theme: Theme, halloween: bool) {
     );
 }
 
+// One random seed per login screen. A new horizontal path starts above the
+// viewport on each pass, without allocating or drawing mirrored particles.
+fn snowfall(ui: &Ui, r: Rect, color: Color32) {
+    let (time, focused) = ui.input(|i| (i.time, i.focused));
+    let seed = ui.data_mut(|data| {
+        *data.get_temp_mut_or_insert_with(Id::new("snow-seed"), || {
+            getrandom::u64().unwrap_or_else(|_| time.to_bits())
+        })
+    });
+    let count = (r.area() / 8900.).clamp(36., 100.) as u64;
+    for index in 0..count {
+        let (position, radius) = flake(seed, index, time, r);
+        ui.painter().circle_filled(position, radius, color);
+    }
+    if focused {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
+    }
+}
+
+fn flake(seed: u64, index: u64, time: f64, r: Rect) -> (Pos2, f32) {
+    // SplitMix64 produces independent parameters from a stable particle index.
+    let sample = |n: u64| {
+        let mut x = seed.wrapping_add(n.wrapping_mul(0x9e3779b97f4a7c15));
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+        ((x ^ (x >> 31)) >> 40) as f32 / 16777216.
+    };
+    let id = index * 4;
+    let depth = sample(id + 1);
+    let height = r.height() + 8.;
+    let progress = time * f64::from((19. + depth * 32.) / height) + f64::from(sample(id + 2));
+    let pass = ((progress.floor() as u64 + 1) << 32) | id;
+    let y = progress.fract() as f32 * height;
+    let drift = (sample(pass + 1) - 0.5) * 0.24 * y;
+    let sway = (sample(id + 3) * std::f32::consts::TAU + y * 0.023).sin() * (4. + depth * 10.);
+    let x = (sample(pass) * r.width() + drift + sway).rem_euclid(r.width());
+    (r.min + vec2(x, y - 4.), 0.9 + depth * 1.9)
+}
+
 pub fn draw(ui: &Ui, prefs: Preferences, h: Holiday, login: bool) {
     let p = ui.painter();
     let r = ui.max_rect();
@@ -254,16 +291,8 @@ pub fn draw(ui: &Ui, prefs: Preferences, h: Holiday, login: bool) {
                 } else {
                     rgb(0xe5f2ff)
                 };
-                let t = ui.input(|i| i.time % 600.) as f32;
-                for i in 0..65 {
-                    let k = i as f32;
-                    let x = (k * 137.1 + t.sin() * 10.).rem_euclid(r.width() / 2.);
-                    let y = (k * 83. + t * (22. + k % 24.)).rem_euclid(r.height());
-                    p.circle_filled(pos2(c.x + side * x, r.top() + y), 1. + k % 3., snow);
-                }
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(33));
                 if side < 0. {
+                    snowfall(ui, r, snow);
                     tree(p, r.left_bottom() + vec2(108., -54.));
                 }
                 for i in 0..6 {
@@ -307,8 +336,8 @@ pub fn draw(ui: &Ui, prefs: Preferences, h: Holiday, login: bool) {
                 for x in [-5., 5.] {
                     p.circle_filled(a + vec2(x, -2.), 2., Color32::BLACK);
                 }
-                if !login && side > 0. && prefs.theme == Theme::Dracula {
-                    portrait(p, c + vec2(285., 3.), 0.16, Theme::Dracula, false);
+                if !login && side > 0. && matches!(prefs.theme, Theme::Dracula | Theme::Alucard) {
+                    portrait(p, c + vec2(285., 3.), 0.16, prefs.theme, false);
                 }
             }
             March => {
@@ -462,7 +491,7 @@ fn holiday_art_renders_on_both_screens() {
 }
 
 #[test]
-fn login_portraits_are_independent_of_the_season() {
+fn login_portraits_only_appear_at_halloween() {
     let ctx = Context::default();
     for theme in Theme::ALL {
         for holiday in [
@@ -508,7 +537,9 @@ fn login_portraits_are_independent_of_the_season() {
                 .collect();
             assert_eq!(
                 moons.len(),
-                usize::from(matches!(theme, Theme::Dracula | Theme::Alucard))
+                usize::from(
+                    holiday == Some(Halloween) && matches!(theme, Theme::Dracula | Theme::Alucard)
+                )
             );
             for moon in moons {
                 assert!(moon.center.x - moon.radius > 470. + 210.);
@@ -523,5 +554,18 @@ fn login_portraits_are_independent_of_the_season() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn snow_paths_are_stable_between_frames_and_vary_by_seed() {
+    let r = Rect::from_min_size(pos2(20., 12.), vec2(1080., 600.));
+    let a = flake(42, 3, 1., r);
+    assert_eq!(a, flake(42, 3, 1., r));
+    assert_ne!(a, flake(43, 3, 1., r));
+    assert!(a.0.distance(flake(42, 3, 1.05, r).0) < 4.);
+    for i in 0..100 {
+        let (point, _) = flake(42, i, 86400., r);
+        assert!(r.expand(4.).contains(point));
     }
 }
