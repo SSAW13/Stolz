@@ -125,6 +125,38 @@ pub struct Comment {
     pub text: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckItem {
+    pub id: u64,
+    pub text: String,
+    pub done: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub author: String,
+    pub time: i64,
+    pub change: Change,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Created {
+        assignee: Option<String>,
+        deadline: Option<NaiveDate>,
+    },
+    Assigned(String),
+    Moved(Status),
+    Deadline(Option<NaiveDate>),
+    Commented,
+    Archived,
+    Restored,
+    Blocked(Option<String>),
+    Added(String),
+    Checked(String, bool),
+    Removed(String),
+}
+
 #[derive(Clone, Debug)]
 pub struct Task {
     pub id: u64,
@@ -137,6 +169,9 @@ pub struct Task {
     pub deadline: Option<NaiveDate>,
     pub revision: u64,
     pub comments: Vec<Comment>,
+    pub blocked: Option<String>,
+    pub checklist: Vec<CheckItem>,
+    pub history: Vec<HistoryEntry>,
 }
 
 #[derive(Clone, Debug)]
@@ -170,6 +205,12 @@ pub enum ReminderRecipient {
 }
 
 impl Task {
+    pub fn can_edit_progress(&self, actor: &User) -> bool {
+        self.status != Status::Done
+            && (matches!(actor.role, Role::Lead | Role::Assistant)
+                || self.assignee.as_ref() == Some(&actor.id))
+    }
+
     pub fn can_manage(&self, actor: &User) -> bool {
         matches!(actor.role, Role::Lead | Role::Assistant)
             && matches!(self.status, Status::Idea | Status::Done)
@@ -178,6 +219,7 @@ impl Task {
     pub fn can_move(&self, user: &User, to: Status) -> bool {
         let adjacent = self.status.neighbor(-1) == Some(to) || self.status.neighbor(1) == Some(to);
         adjacent
+            && self.blocked.is_none()
             && to != Status::Idea
             && self.assignee.is_some()
             && (user.role != Role::Developer
@@ -188,6 +230,7 @@ impl Task {
 
     pub fn can_assign(&self, actor: &User, target: &User, users: &BTreeMap<String, User>) -> bool {
         self.status != Status::Done
+            && (self.status != Status::Idea || self.blocked.is_none())
             && self.assignee.as_ref() != Some(&target.id)
             && match actor.role {
                 Role::Lead => true,
@@ -207,6 +250,27 @@ impl Task {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
+    SetBlock {
+        task: u64,
+        revision: u64,
+        reason: Option<String>,
+    },
+    AddCheck {
+        task: u64,
+        revision: u64,
+        text: String,
+    },
+    SetCheck {
+        task: u64,
+        revision: u64,
+        item: u64,
+        done: bool,
+    },
+    RemoveCheck {
+        task: u64,
+        revision: u64,
+        item: u64,
+    },
     Archive {
         task: u64,
         revision: u64,
@@ -315,7 +379,57 @@ impl Board {
                 Err(Text::TaskChanged.into())
             }
         };
+        let progress_task = |id, revision| -> Result<&Task> {
+            let card = self.task(id)?;
+            check_revision(card, revision)?;
+            if !card.can_edit_progress(actor) {
+                return Err(Text::ProgressDenied.into());
+            }
+            Ok(card)
+        };
         match action {
+            Action::SetBlock {
+                task,
+                revision,
+                reason,
+            } => {
+                let card = progress_task(*task, *revision)?;
+                if let Some(reason) = reason {
+                    required(reason, 300, Text::BlockLength)?;
+                }
+                if card.blocked.as_deref() == reason.as_deref().map(str::trim) {
+                    return Err(Text::TaskChanged.into());
+                }
+            }
+            Action::AddCheck {
+                task,
+                revision,
+                text,
+            } => {
+                progress_task(*task, *revision)?;
+                required(text, 200, Text::CheckLength)?;
+            }
+            Action::SetCheck {
+                task,
+                revision,
+                item,
+                ..
+            }
+            | Action::RemoveCheck {
+                task,
+                revision,
+                item,
+            } => {
+                let card = progress_task(*task, *revision)?;
+                let current = card
+                    .checklist
+                    .iter()
+                    .find(|row| row.id == *item)
+                    .ok_or(Text::TaskChanged)?;
+                if matches!(action, Action::SetCheck { done, .. } if current.done == *done) {
+                    return Err(Text::TaskChanged.into());
+                }
+            }
             Action::Archive { task, revision }
             | Action::Delete { task, revision }
             | Action::Restore { task, revision } => {
@@ -418,15 +532,65 @@ impl Board {
         if event.format != 2 || event.number != self.revision + 1 {
             return Err(Text::JournalOrder.into());
         }
+        // Derive the timeline while replaying the journal, including pre-1.2 events.
+        let entry = |change| HistoryEntry {
+            author: event.author.clone(),
+            time: event.time,
+            change,
+        };
         match event.action {
+            Action::SetBlock { task, reason, .. } => {
+                let card = self.tasks.get_mut(&task).ok_or(Text::UnknownJournalTask)?;
+                card.blocked = reason.map(|text| text.trim().to_owned());
+                card.history
+                    .push(entry(Change::Blocked(card.blocked.clone())));
+                card.revision = event.number;
+            }
+            Action::AddCheck { task, text, .. } => {
+                let card = self.tasks.get_mut(&task).ok_or(Text::UnknownJournalTask)?;
+                let text = text.trim().to_owned();
+                card.history.push(entry(Change::Added(text.clone())));
+                card.checklist.push(CheckItem {
+                    id: event.number,
+                    text,
+                    done: false,
+                });
+                card.revision = event.number;
+            }
+            Action::SetCheck {
+                task, item, done, ..
+            } => {
+                let card = self.tasks.get_mut(&task).ok_or(Text::UnknownJournalTask)?;
+                let row = card
+                    .checklist
+                    .iter_mut()
+                    .find(|row| row.id == item)
+                    .ok_or(Text::TaskChanged)?;
+                row.done = done;
+                card.history
+                    .push(entry(Change::Checked(row.text.clone(), done)));
+                card.revision = event.number;
+            }
+            Action::RemoveCheck { task, item, .. } => {
+                let card = self.tasks.get_mut(&task).ok_or(Text::UnknownJournalTask)?;
+                let index = card
+                    .checklist
+                    .iter()
+                    .position(|row| row.id == item)
+                    .ok_or(Text::TaskChanged)?;
+                let row = card.checklist.remove(index);
+                card.history.push(entry(Change::Removed(row.text)));
+                card.revision = event.number;
+            }
             Action::Archive { task, .. } | Action::Restore { task, .. } => {
-                let (from, to) = if matches!(event.action, Action::Archive { .. }) {
-                    (&mut self.tasks, &mut self.archive)
+                let (from, to, change) = if matches!(event.action, Action::Archive { .. }) {
+                    (&mut self.tasks, &mut self.archive, Change::Archived)
                 } else {
-                    (&mut self.archive, &mut self.tasks)
+                    (&mut self.archive, &mut self.tasks, Change::Restored)
                 };
                 let mut card = from.remove(&task).ok_or(Text::UnknownJournalTask)?;
                 card.revision = event.number;
+                card.history.push(entry(change));
                 to.insert(task, card);
             }
             Action::Delete { task, .. } => {
@@ -446,6 +610,12 @@ impl Board {
                 self.tasks.insert(
                     event.number,
                     Task {
+                        history: vec![entry(Change::Created {
+                            assignee: assignee.clone(),
+                            deadline,
+                        })],
+                        blocked: None,
+                        checklist: Vec::new(),
                         id: event.number,
                         title,
                         description,
@@ -461,11 +631,13 @@ impl Board {
             }
             Action::SetDeadline { task, deadline, .. } => {
                 let task = self.tasks.get_mut(&task).ok_or(Text::UnknownJournalTask)?;
+                task.history.push(entry(Change::Deadline(deadline)));
                 task.deadline = deadline;
                 task.revision = event.number;
             }
             Action::Assign { task, assignee, .. } => {
                 let task = self.tasks.get_mut(&task).ok_or(Text::UnknownJournalTask)?;
+                task.history.push(entry(Change::Assigned(assignee.clone())));
                 task.assignee = Some(assignee);
                 if task.status == Status::Idea {
                     task.status = Status::Assigned;
@@ -474,11 +646,13 @@ impl Board {
             }
             Action::Move { task, to, .. } => {
                 let task = self.tasks.get_mut(&task).ok_or(Text::UnknownJournalTask)?;
+                task.history.push(entry(Change::Moved(to)));
                 task.status = to;
                 task.revision = event.number;
             }
             Action::Comment { task, text } => {
                 let task = self.tasks.get_mut(&task).ok_or(Text::UnknownJournalTask)?;
+                task.history.push(entry(Change::Commented));
                 task.comments.push(Comment {
                     author: event.author,
                     time: event.time,

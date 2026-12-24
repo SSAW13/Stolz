@@ -170,6 +170,7 @@ const fn rgb(value: u32) -> Color32 {
 pub struct Preferences {
     pub theme: Theme,
     pub language: Language,
+    pub reduced_motion: bool,
 }
 
 impl Preferences {
@@ -227,6 +228,10 @@ impl Preferences {
             visuals,
             ..Default::default()
         };
+        if self.reduced_motion {
+            style.animation_time = 0.0;
+            style.scroll_animation = egui::style::ScrollAnimation::none();
+        }
         style.spacing.button_padding = egui::vec2(10.0, 6.0);
         style.spacing.item_spacing = egui::vec2(8.0, 7.0);
         style.spacing.interact_size.y = 27.0;
@@ -286,12 +291,20 @@ mod tests {
         let root = env::temp_dir().join(format!("kanban-settings-test-{}", Uuid::new_v4()));
         let path = root.join("settings.json");
         assert_eq!(Preferences::read(&path), Preferences::default());
+        let legacy: Preferences =
+            serde_json::from_str(r#"{"theme":"dark","language":"spanish"}"#).unwrap();
+        assert_eq!(legacy.theme, Theme::Dark);
+        assert!(!legacy.reduced_motion);
         for (theme, language) in [
             (Theme::Dark, Language::Spanish),
             (Theme::Dracula, Language::German),
             (Theme::Alucard, Language::Russian),
         ] {
-            let settings = Preferences { theme, language };
+            let settings = Preferences {
+                theme,
+                language,
+                reduced_motion: theme == Theme::Dracula,
+            };
             settings.write(&path).unwrap();
             assert_eq!(Preferences::read(&path), settings);
         }
@@ -305,6 +318,7 @@ mod tests {
             let settings = Preferences {
                 theme,
                 language: Language::English,
+                ..Preferences::default()
             };
             settings.install(&ctx);
             let style = ctx.style();

@@ -230,8 +230,12 @@ fn portrait(p: &Painter, c: Pos2, s: f32, theme: Theme, show_eyes: bool) {
 
 // One random seed per login screen. A new horizontal path starts above the
 // viewport on each pass, without allocating or drawing mirrored particles.
-fn snowfall(ui: &Ui, r: Rect, color: Color32) {
-    let (time, focused) = ui.input(|i| (i.time, i.focused));
+fn snowfall(ui: &Ui, r: Rect, color: Color32, reduced_motion: bool) {
+    let (time, focused) = if reduced_motion {
+        (0.0, false)
+    } else {
+        ui.input(|i| (i.time, i.focused))
+    };
     let seed = ui.data_mut(|data| {
         *data.get_temp_mut_or_insert_with(Id::new("snow-seed"), || {
             getrandom::u64().unwrap_or_else(|_| time.to_bits())
@@ -292,7 +296,7 @@ pub fn draw(ui: &Ui, prefs: Preferences, h: Holiday, login: bool) {
                     rgb(0xe5f2ff)
                 };
                 if side < 0. {
-                    snowfall(ui, r, snow);
+                    snowfall(ui, r, snow, prefs.reduced_motion);
                     tree(p, r.left_bottom() + vec2(108., -54.));
                 }
                 for i in 0..6 {
@@ -467,7 +471,7 @@ fn holiday_art_renders_on_both_screens() {
                             ui,
                             Preferences {
                                 theme: Theme::Dracula,
-                                language: Language::Russian,
+                                ..Preferences::default()
                             },
                             h,
                             login,
@@ -516,7 +520,7 @@ fn login_portraits_only_appear_at_halloween() {
                             ui,
                             Preferences {
                                 theme,
-                                language: Language::Russian,
+                                ..Preferences::default()
                             },
                             holiday,
                         );
@@ -568,4 +572,32 @@ fn snow_paths_are_stable_between_frames_and_vary_by_seed() {
         let (point, _) = flake(42, i, 86400., r);
         assert!(r.expand(4.).contains(point));
     }
+}
+
+#[test]
+fn reduced_motion_keeps_snow_in_place() {
+    let ctx = Context::default();
+    let positions = |time| {
+        let frame = ctx.run(
+            RawInput {
+                time: Some(time),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default()
+                    .show(ctx, |ui| snowfall(ui, ui.max_rect(), Color32::WHITE, true));
+            },
+        );
+        frame
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                Shape::Circle(circle) => Some(circle.center),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let initial = positions(0.);
+    assert!(!initial.is_empty());
+    assert_eq!(initial, positions(10.));
 }

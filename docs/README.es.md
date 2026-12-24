@@ -27,7 +27,7 @@ Cierra la aplicación anterior en todos los equipos, guarda una copia de segurid
 
 ## Ajustes de la interfaz
 
-El botón con el engranaje abre los ajustes desde la pantalla de inicio de sesión y desde el tablero. Puedes elegir el tema Claro, Oscuro, Dracula Edition o Alucard Edition y cambiar el idioma. Están disponibles el español, el inglés, el ruso y el alemán. Los cambios se aplican de inmediato y se guardan en el perfil del usuario del equipo. En la parte inferior se explica el origen del nombre y aparecen el autor y el enlace al proyecto en GitHub.
+El botón con el engranaje abre los ajustes desde la pantalla de inicio de sesión y desde el tablero. Puedes elegir el tema Claro, Oscuro, Dracula Edition o Alucard Edition y cambiar el idioma. Están disponibles el español, el inglés, el ruso y el alemán. Los cambios se aplican de inmediato y se guardan en el perfil del usuario del equipo. En la parte inferior se muestran el autor, el enlace a GitHub, la versión y la licencia.
 
 ## Trabajo con tareas
 
@@ -43,6 +43,14 @@ El botón con el engranaje abre los ajustes desde la pantalla de inicio de sesi�
 Actualiza todos los clientes a la versión 1.1 antes de usar estas acciones. Las versiones anteriores no pueden leer los nuevos eventos. Al restaurar una tarjeta vuelve a su columna original con todos sus datos. La eliminación requiere confirmación y conserva el historial.
 
 Las columnas siguen el orden **Ideas → Asignada → En curso → En revisión → Completada**. Una tarjeta que se crea sin responsable empieza en **Ideas**. La primera asignación la mueve a **Asignada**. Para mover una tarjeta, usa los botones de la tarjeta o arrástrala a una columna contigua. Haz clic en una tarjeta para abrirla. El título y la descripción se fijan al crearla, y los comentarios sirven para añadir detalles. La búsqueda abarca el número, el título, la descripción y el responsable. **Mis tareas** muestra las tarjetas asignadas al usuario actual.
+
+### Tareas en la versión 1.2
+
+Actualiza todos los equipos a la versión 1.2 antes de bloquear tareas o añadir listas de control. El historial recupera los cambios anteriores del registro, con los más recientes primero.
+
+Combina la búsqueda y los filtros de responsable y bloqueo con los plazos de las tareas abiertas. La semana va de lunes a domingo. La búsqueda incluye los pasos y el motivo del bloqueo.
+
+El líder, su asistente y la persona asignada pueden bloquear una tarea abierta indicando el motivo, desbloquearla y gestionar su lista de control. Las tarjetas bloqueadas permanecen en su columna. El tablero muestra el progreso. En ajustes, «Reducir movimiento» desactiva la nieve animada, las transiciones y el movimiento del botón de acceso.
 
 ## Calendario y recordatorios
 

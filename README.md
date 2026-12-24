@@ -27,7 +27,7 @@ Close the old app on all computers, back up `users.txt` and `board-data/`, then 
 
 ## Interface settings
 
-The gear button opens settings from the sign-in screen and the board. Choose Light, Dark, Dracula Edition, or Alucard Edition, then select a language. English, Russian, Spanish, and German are available. Changes apply immediately and are saved in the current computer user's profile. The bottom of the settings window explains the name and lists the creator and the project's GitHub link.
+The gear button opens settings from the sign-in screen and the board. Choose Light, Dark, Dracula Edition, or Alucard Edition, then select a language. English, Russian, Spanish, and German are available. Changes apply immediately and are saved in the current computer user's profile. The bottom of the settings window lists the creator, GitHub link, version and license.
 
 ## Working with tasks
 
@@ -43,6 +43,14 @@ The gear button opens settings from the sign-in screen and the board. Choose Lig
 Update all clients to 1.1 before using these actions. Older versions cannot read the new journal events. Restore returns an archived card to its original column with its details intact. Deletion requires confirmation and leaves prior journal entries in place.
 
 The columns are **Ideas → Assigned → In progress → In review → Done**. A card created without an assignee starts in **Ideas**. Assigning it for the first time moves it to **Assigned**. Use the buttons inside a card or drag it to an adjacent column to move it through the workflow. Click a card to open it. The title and description are set at creation, and follow-up details go in comments. Search matches the card number, title, description, and assignee. **My tasks** filters the board to cards assigned to the current user.
+
+### Working with tasks in 1.2
+
+Update everyone to 1.2 before blocking tasks or adding checklists. The History tab reconstructs earlier changes from the journal, newest first.
+
+Combine search, My tasks and Blocked with Overdue, Today or This week (Monday through Sunday). Date filters cover open tasks. Search includes checklist items and blocking reasons. Reset clears all filters and search.
+
+Leads, assistants and assignees can block an open task with a reason, unblock it and manage its checklist. Blocked cards stay in their column. The board shows checklist progress. Reduce motion in Settings keeps decorations static and disables dialog transitions and the moving sign-in button.
 
 ## Calendar and reminders
 

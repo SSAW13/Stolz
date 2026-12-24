@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     accounts::{EditAccount, HEADER, legacy_id},
-    board::{Action, Board, Event, Role, Status},
+    board::{Action, Board, Change, Event, Role, Status},
     storage::{Startup, Store},
 };
 
@@ -448,6 +448,16 @@ fn migrating_a_plaintext_roster_preserves_old_tasks_and_assignments() {
     let mut board = Arc::new(Board::default());
     assert!(lead.snapshot(&mut board).unwrap().1.is_none());
     assert_eq!(board.tasks[&1].title, "Старая карточка");
+    let history = &board.tasks[&1].history;
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        history[0].change,
+        Change::Created {
+            assignee: Some(legacy_id("dev1")),
+            deadline: None
+        }
+    );
+    assert_eq!(history[0].author, "Алексей");
     assert_eq!(board.tasks[&1].deadline, None);
     assert_eq!(
         board.tasks[&1].assignee.as_deref(),
@@ -787,6 +797,7 @@ fn calendar_and_validation_are_localized_in_all_four_languages() {
         Preferences {
             language,
             theme: Theme::Dracula,
+            ..Preferences::default()
         }
         .install(&ctx);
         let mut calendar = crate::calendar::Calendar::new(date);
@@ -914,4 +925,118 @@ fn archive_permissions_revisions_and_replay() {
         },
     );
     assert_eq!(reloaded.tasks[&5].status, Status::Done);
+}
+
+#[test]
+fn blockers_and_checklists_validate_edits_and_replay_history() {
+    let dir = Fixture::new();
+    let lead = dir.store("lead");
+    let aide = dir.store("aide");
+    let dev = dir.store("dev1");
+    let other = dir.store("dev2");
+    let mut board = Board::default();
+    let block = |revision, reason: Option<&str>| Action::SetBlock {
+        task: 1,
+        revision,
+        reason: reason.map(str::to_owned),
+    };
+    let add = |revision, text: &str| Action::AddCheck {
+        task: 1,
+        revision,
+        text: text.into(),
+    };
+    let check = |revision, item, done| Action::SetCheck {
+        task: 1,
+        revision,
+        item,
+        done,
+    };
+    save(&lead, &mut board, create(Some("dev1")));
+    reject(&other, &mut board, block(1, Some("Нет доступа")));
+    reject(&dev, &mut board, block(1, Some(" ")));
+    reject(&lead, &mut board, block(1, Some(&"я".repeat(301))));
+    save(&dev, &mut board, block(1, Some("  Нет доступа ")));
+    assert_eq!(board.tasks[&1].blocked.as_deref(), Some("Нет доступа"));
+    reject(&lead, &mut board, move_to(2, Status::Doing));
+    reject(&dev, &mut board, block(1, None));
+    reject(&other, &mut board, add(2, "Получить ключ"));
+    reject(&dev, &mut board, add(2, &"а".repeat(201)));
+    save(&aide, &mut board, add(2, "Получить ключ"));
+    reject(&other, &mut board, check(3, 3, true));
+    reject(&dev, &mut board, check(3, 4, true));
+    save(&dev, &mut board, check(3, 3, true));
+    reject(&dev, &mut board, check(3, 3, false));
+    save(&aide, &mut board, block(4, None));
+    save(&dev, &mut board, move_to(5, Status::Doing));
+    save(&dev, &mut board, add(6, "Лишний пункт"));
+    save(
+        &lead,
+        &mut board,
+        Action::RemoveCheck {
+            task: 1,
+            revision: 7,
+            item: 7,
+        },
+    );
+    save(&dev, &mut board, move_to(8, Status::Review));
+    save(&lead, &mut board, move_to(9, Status::Done));
+    reject(&lead, &mut board, block(10, Some("Стоп")));
+    reject(&dev, &mut board, check(10, 3, false));
+    save(
+        &aide,
+        &mut board,
+        Action::Archive {
+            task: 1,
+            revision: 10,
+        },
+    );
+    reject(&lead, &mut board, add(11, "Недоступно"));
+    save(
+        &lead,
+        &mut board,
+        Action::Restore {
+            task: 1,
+            revision: 11,
+        },
+    );
+    let mut reopened = Arc::new(Board::default());
+    assert!(lead.snapshot(&mut reopened).unwrap().1.is_none());
+    let card = &reopened.tasks[&1];
+    assert_eq!(card.blocked, None);
+    assert_eq!(card.checklist.len(), 1);
+    assert!(card.checklist[0].done);
+    assert_eq!(card.checklist[0].text, "Получить ключ");
+    assert_eq!(card.history, board.tasks[&1].history);
+    assert_eq!(card.history.len(), 12);
+    assert_eq!(card.history[1].author, "Иван");
+    assert_eq!(
+        card.history[3].change,
+        Change::Checked("Получить ключ".into(), true)
+    );
+    assert_eq!(
+        card.history[7].change,
+        Change::Removed("Лишний пункт".into())
+    );
+    assert_eq!(card.history[10].change, Change::Archived);
+    assert_eq!(card.history[11].change, Change::Restored);
+    save(&lead, &mut board, create(None));
+    save(
+        &aide,
+        &mut board,
+        Action::SetBlock {
+            task: 13,
+            revision: 13,
+            reason: Some("Согласование".into()),
+        },
+    );
+    reject(
+        &lead,
+        &mut board,
+        Action::Assign {
+            task: 13,
+            revision: 14,
+            assignee: legacy_id("dev1"),
+        },
+    );
+    assert_eq!(board.tasks[&13].status, Status::Idea);
 }

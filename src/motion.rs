@@ -1,3 +1,4 @@
+use crate::preferences::Preferences;
 use eframe::egui::{self, Context, Id, Pos2};
 
 const OPEN_DURATION: f64 = 0.24;
@@ -39,6 +40,10 @@ fn motion_id(dialog: &'static str) -> Id {
 }
 
 pub fn open(ctx: &Context, dialog: &'static str, origin: Pos2) {
+    if Preferences::current(ctx).reduced_motion {
+        ctx.request_repaint();
+        return;
+    }
     let opened_at = ctx.input(|input| input.time);
     ctx.data_mut(|data| {
         data.insert_temp(
@@ -78,6 +83,11 @@ pub fn frame(ctx: &Context, dialog: &'static str) -> DialogFrame {
 /// Returns true once the dialog can be removed from the app state.
 pub fn dismiss(ctx: &Context, dialog: &'static str, requested: bool) -> bool {
     let id = motion_id(dialog);
+    if Preferences::current(ctx).reduced_motion {
+        // The user can enable reduced motion while the settings dialog is open.
+        ctx.data_mut(|data| data.remove::<DialogMotion>(id));
+        return requested;
+    }
     let now = ctx.input(|input| input.time);
     let (finished, animating) = ctx.data_mut(|data| {
         let Some(mut state) = data.get_temp::<DialogMotion>(id) else {
@@ -105,4 +115,24 @@ pub fn dismiss(ctx: &Context, dialog: &'static str, requested: bool) -> bool {
         ctx.request_repaint();
     }
     finished
+}
+
+#[test]
+fn reduced_motion_opens_and_closes_without_transitions() {
+    let ctx = Context::default();
+    let reduced = Preferences {
+        reduced_motion: true,
+        ..Preferences::default()
+    };
+    open(&ctx, "settings", Pos2::ZERO);
+    reduced.install(&ctx);
+    assert!(!dismiss(&ctx, "settings", false));
+    assert_eq!(frame(&ctx, "settings").opacity, 1.0);
+    open(&ctx, "task", Pos2::ZERO);
+    assert_eq!(frame(&ctx, "task").offset, egui::Vec2::ZERO);
+    assert_eq!(frame(&ctx, "task").opacity, 1.0);
+    assert!(dismiss(&ctx, "task", true));
+    assert_eq!(ctx.style().animation_time, 0.0);
+    Preferences::default().install(&ctx);
+    assert!(ctx.style().animation_time > 0.0);
 }

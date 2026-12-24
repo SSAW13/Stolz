@@ -1,9 +1,10 @@
+mod details;
 use std::{
     path::PathBuf,
     sync::mpsc::{Receiver, Sender},
 };
 
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Local, NaiveDate};
 use eframe::egui::{
     self, Align, Button, Color32, ComboBox, Context, Frame, Id, Layout, Margin, Modal, RichText,
     ScrollArea, Sense, Stroke, TextEdit, Ui,
@@ -50,6 +51,8 @@ enum AfterSave {
     Board,
     Create,
     Comment,
+    Block,
+    Check,
     Deadline,
     Reminder,
 }
@@ -92,7 +95,12 @@ impl Rickroll {
         let frames = image::codecs::gif::GifDecoder::new(gif)
             .expect("bundled Rickroll GIF")
             .into_frames()
-            .collect_frames()
+            .take(if Preferences::current(ctx).reduced_motion {
+                1
+            } else {
+                usize::MAX
+            })
+            .collect::<image::ImageResult<Vec<_>>>()
             .expect("valid Rickroll frames");
         let texture = ctx.load_texture(
             "rickroll",
@@ -127,7 +135,7 @@ impl Rickroll {
 
     fn show(&mut self, ui: &mut Ui) {
         let now = ui.input(|i| i.time);
-        if now >= self.next_frame {
+        if self.frames.len() > 1 && now >= self.next_frame {
             self.index = (self.index + 1) % self.frames.len();
             let frame = &self.frames[self.index];
             self.texture
@@ -136,8 +144,40 @@ impl Rickroll {
         }
         let size = self.texture.size_vec2();
         ui.image((self.texture.id(), size * (ui.available_width() / size.x)));
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64(self.next_frame - now));
+        if self.frames.len() > 1 {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(self.next_frame - now));
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum DeadlineFilter {
+    #[default]
+    All,
+    Overdue,
+    Today,
+    ThisWeek,
+}
+
+impl DeadlineFilter {
+    fn label(self) -> Text {
+        match self {
+            Self::All => Text::AnyDeadline,
+            Self::Overdue => Text::PastDue,
+            Self::Today => Text::TodayButton,
+            Self::ThisWeek => Text::DueThisWeek,
+        }
+    }
+
+    fn includes(self, status: Status, deadline: Option<NaiveDate>, today: NaiveDate) -> bool {
+        match (self, status, deadline) {
+            (Self::All, _, _) => true,
+            (_, Status::Done, _) | (_, _, None) => false,
+            (Self::Overdue, _, Some(date)) => date < today,
+            (Self::Today, _, Some(date)) => date == today,
+            (Self::ThisWeek, _, Some(date)) => date.iso_week() == today.iso_week(),
+        }
     }
 }
 
@@ -159,6 +199,9 @@ pub struct App {
     error: Option<AppError>,
     search: String,
     mine: bool,
+    deadline_filter: DeadlineFilter,
+    blocked_only: bool,
+    panel: details::Panel,
     selected: Option<u64>,
     deadline: Option<DeadlineDraft>,
     calendar: Option<Calendar>,
@@ -207,6 +250,9 @@ impl App {
             error: None,
             search: String::new(),
             mine: false,
+            deadline_filter: DeadlineFilter::All,
+            blocked_only: false,
+            panel: details::Panel::default(),
             selected: None,
             deadline: None,
             calendar: None,
@@ -229,8 +275,7 @@ impl App {
         self.rickroll = None;
         self.session_pending = true;
         self.error = None;
-        self.search.clear();
-        self.mine = false;
+        self.reset_filters();
         self.selected = None;
         self.deadline = None;
         self.calendar = None;
@@ -378,7 +423,7 @@ impl App {
                             button_size,
                             Layout::left_to_right(Align::Center).with_main_align(Align::Center),
                             |ui| {
-                                if ready && april {
+                                if ready && april && !self.preferences.reduced_motion {
                                     let rect = ui.available_rect_before_wrap();
                                     let key = ui.id().with("april");
                                     let (now, pointer) =
@@ -547,6 +592,8 @@ impl App {
                                 self.draft = Draft::default();
                             }
                         }
+                        Some(AfterSave::Block) => self.panel.reason = None,
+                        Some(AfterSave::Check) => self.panel.item.clear(),
                         Some(AfterSave::Comment) => self.comment.clear(),
                         Some(AfterSave::Deadline) => self.deadline = None,
                         Some(AfterSave::Reminder) => {
@@ -796,7 +843,8 @@ impl App {
             560.0,
             Some((tr(Text::Settings), true)),
             |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
+                ui.spacing_mut().item_spacing.y = 12.0;
+                ui.add_space(4.0);
                 ui.strong(tr(Text::Theme));
                 ui.columns(Theme::ALL.len(), |columns| {
                     for (column, theme) in columns.iter_mut().zip(Theme::ALL) {
@@ -824,32 +872,34 @@ impl App {
                                 );
                             }
                         });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.checkbox(&mut preferences.reduced_motion, tr(Text::ReducedMotion));
+                    });
                 });
                 if let Some(error) = &self.settings_error {
                     ui.label(RichText::new(error.localized(language)).color(palette.danger));
                 }
 
                 ui.separator();
-                ui.strong(tr(Text::BrandOriginTitle));
-                ui.add(egui::Label::new(tr(Text::BrandOrigin)).wrap());
-                ui.separator();
                 ui.strong(tr(Text::Creator));
-                ui.label(tr(Text::CreatedBy));
-                ui.hyperlink_to(
-                    tr(Text::ProjectGitHub),
-                    "https://github.com/SSAW13/local-kanban/tree/master",
-                );
+                ui.horizontal(|ui| {
+                    ui.label(tr(Text::CreatedBy));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.hyperlink_to(tr(Text::ProjectGitHub), "https://github.com/SSAW13/Stolz");
+                    });
+                });
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("{} {}", tr(Text::Version), DISPLAY_VERSION))
                             .color(palette.muted),
                     );
-                    ui.separator();
-                    ui.hyperlink_to(
-                        format!("{} AGPL v3", tr(Text::License)),
-                        "https://www.gnu.org/licenses/agpl-3.0.html",
-                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.hyperlink_to(
+                            format!("{} AGPL v3", tr(Text::License)),
+                            "https://www.gnu.org/licenses/agpl-3.0.html",
+                        );
+                    });
                 });
             },
         );
@@ -874,6 +924,7 @@ impl App {
         motion::open(ctx, TASK_DIALOG, origin);
         self.calendar = None;
         self.deleting = None;
+        self.panel = details::Panel::default();
         self.selected = Some(id);
         self.deadline = None;
         self.comment.clear();
@@ -928,6 +979,13 @@ impl App {
             }
             None => {}
         }
+    }
+
+    fn reset_filters(&mut self) {
+        self.search.clear();
+        self.mine = false;
+        self.deadline_filter = DeadlineFilter::All;
+        self.blocked_only = false;
     }
 
     fn board(
@@ -1024,7 +1082,7 @@ impl App {
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let search_width = (ui.available_width() * 0.45).clamp(180.0, 320.0);
+                    let search_width = (ui.available_width() - 640.0).clamp(126.0, 360.0);
                     ui.add_sized(
                         [search_width, 30.0],
                         TextEdit::singleline(&mut self.search).hint_text(tr(Text::TaskSearch)),
@@ -1032,7 +1090,37 @@ impl App {
                     ui.separator();
                     ui.selectable_value(&mut self.mine, false, tr(Text::AllTasks));
                     ui.selectable_value(&mut self.mine, true, tr(Text::MyTasks));
-                    ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
+                    ui.separator();
+                    ComboBox::from_id_salt("deadline-filter")
+                        .width(148.)
+                        .selected_text(tr(self.deadline_filter.label()))
+                        .show_ui(ui, |ui| {
+                            for choice in [
+                                DeadlineFilter::All,
+                                DeadlineFilter::Overdue,
+                                DeadlineFilter::Today,
+                                DeadlineFilter::ThisWeek,
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.deadline_filter,
+                                    choice,
+                                    tr(choice.label()),
+                                );
+                            }
+                        });
+                    ui.toggle_value(&mut self.blocked_only, tr(Text::FilterBlocked));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let active = self.mine
+                            || self.blocked_only
+                            || self.deadline_filter != DeadlineFilter::All
+                            || !self.search.is_empty();
+                        if ui
+                            .add_enabled(active, Button::new(tr(Text::ResetFilters)).frame(false))
+                            .clicked()
+                        {
+                            self.reset_filters();
+                        }
+                    });
                 });
             });
         if let Some(error) = update.sync_error.as_ref().or(self.error.as_ref()) {
@@ -1049,9 +1137,21 @@ impl App {
         let search = self.search.trim().to_lowercase();
         let matches = |task: &Task| {
             (!self.mine || task.assignee.as_deref() == Some(&actor.id))
+                && (!self.blocked_only || task.blocked.is_some())
+                && self
+                    .deadline_filter
+                    .includes(task.status, task.deadline, now.date_naive())
                 && (search.is_empty()
                     || task.title.to_lowercase().contains(&search)
                     || task.description.to_lowercase().contains(&search)
+                    || task
+                        .blocked
+                        .as_ref()
+                        .is_some_and(|reason| reason.to_lowercase().contains(&search))
+                    || task
+                        .checklist
+                        .iter()
+                        .any(|item| item.text.to_lowercase().contains(&search))
                     || format!("#{}", task.id).contains(&search)
                     || assignee_name(task, update, language)
                         .to_lowercase()
@@ -1081,10 +1181,9 @@ impl App {
                                     task.revision == drag.revision && task.can_move(actor, status)
                                 })
                         });
-                        let highlight = ui.ctx().animate_bool_with_time(
+                        let highlight = ui.ctx().animate_bool(
                             ui.id().with(("lane-drop-highlight", status as usize)),
                             accepts,
-                            0.13,
                         );
                         let lane = Frame::new()
                             .fill(palette.input.lerp_to_gamma(palette.selection, highlight))
@@ -1290,7 +1389,7 @@ impl App {
         let busy = self.pending.is_some();
         let can_save = !busy && update.sync_error.is_none();
         let users = update.users.as_ref().expect("User list is loaded");
-        let response = show_dialog(ctx, TASK_DIALOG, 590.0, None, |ui| {
+        let response = show_dialog(ctx, TASK_DIALOG, 650.0, None, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!("#{:03}", task.id))
@@ -1303,6 +1402,13 @@ impl App {
                         .color(palette.status(task.status).1),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!busy, Button::new("×"))
+                        .on_hover_text(tr(Text::Close))
+                        .clicked()
+                    {
+                        ui.close();
+                    }
                     ui.label(
                         RichText::new(date(task.time, language))
                             .color(palette.muted)
@@ -1311,33 +1417,37 @@ impl App {
                 });
             });
             ui.label(RichText::new(&task.title).size(23.0).strong());
-            if task.can_manage(actor) {
-                ui.add_enabled_ui(can_save, |ui| {
-                    ui.horizontal(|ui| {
-                        let (id, revision) = (task.id, task.revision);
-                        if self.deleting == Some((id, revision)) {
-                            if ui
-                                .button(
-                                    RichText::new(tr(Text::ConfirmDelete)).color(palette.danger),
-                                )
-                                .clicked()
-                            {
-                                self.save(Action::Delete { task: id, revision }, AfterSave::Board);
-                            }
-                            if ui.button(tr(Text::Cancel)).clicked() {
-                                self.deleting = None;
-                            }
-                        } else {
-                            if ui.button(tr(Text::ToArchive)).clicked() {
-                                self.save(Action::Archive { task: id, revision }, AfterSave::Board);
-                            }
-                            if ui.button(tr(Text::Delete)).clicked() {
-                                self.deleting = Some((id, revision));
-                            }
-                        }
-                    })
-                });
+            let done = task.checklist.iter().filter(|item| item.done).count();
+            ui.horizontal(|ui| {
+                ui.selectable_value(
+                    &mut self.panel.tab,
+                    details::Tab::Overview,
+                    tr(Text::TaskOverview),
+                );
+                ui.selectable_value(
+                    &mut self.panel.tab,
+                    details::Tab::Checklist,
+                    format!("{}  {}/{}", tr(Text::Checklist), done, task.checklist.len()),
+                );
+                ui.selectable_value(
+                    &mut self.panel.tab,
+                    details::Tab::History,
+                    tr(Text::TaskHistory),
+                );
+            });
+            ui.separator();
+            if self.panel.tab != details::Tab::Overview {
+                self.message(ui, update);
+                if self.panel.tab == details::Tab::Checklist {
+                    self.task_checklist(ui, task, actor, can_save);
+                } else {
+                    details::history(ui, task, update, self.preferences);
+                }
+                return ui
+                    .add_enabled(!busy, Button::new(tr(Text::Close)))
+                    .clicked();
             }
+            self.task_block(ui, task, actor, can_save);
             ui.label(
                 RichText::new(Text::TaskAuthor.format(language, &[&task.author]))
                     .color(palette.muted),
@@ -1400,6 +1510,33 @@ impl App {
             });
             if let Some(action) = destination {
                 self.save(action, AfterSave::Board);
+            }
+            if task.can_manage(actor) {
+                ui.add_enabled_ui(can_save, |ui| {
+                    ui.horizontal(|ui| {
+                        let (id, revision) = (task.id, task.revision);
+                        if self.deleting == Some((id, revision)) {
+                            if ui
+                                .button(
+                                    RichText::new(tr(Text::ConfirmDelete)).color(palette.danger),
+                                )
+                                .clicked()
+                            {
+                                self.save(Action::Delete { task: id, revision }, AfterSave::Board);
+                            }
+                            if ui.button(tr(Text::Cancel)).clicked() {
+                                self.deleting = None;
+                            }
+                        } else {
+                            if ui.button(tr(Text::ToArchive)).clicked() {
+                                self.save(Action::Archive { task: id, revision }, AfterSave::Board);
+                            }
+                            if ui.button(tr(Text::Delete)).clicked() {
+                                self.deleting = Some((id, revision));
+                            }
+                        }
+                    })
+                });
             }
             ui.separator();
             ui.label(
@@ -1906,6 +2043,10 @@ fn show_dialog<R>(
                 ui.disable();
             }
             ui.set_width(width);
+            // Changing the height resets the layout cursor. Size the dialog before its header.
+            if matches!(id, SETTINGS_DIALOG | TASK_DIALOG) {
+                ui.set_max_height(viewport.y - 76.0);
+            }
             if let Some((title, can_close)) = title {
                 let close = Text::Close.get(Preferences::current(ctx).language);
                 let clicked = ui
@@ -1930,11 +2071,6 @@ fn show_dialog<R>(
             }
             let header_height = if title.is_some() { 38.0 } else { 0.0 };
             let content_height = (viewport.y - 76.0 - header_height).max(160.0);
-            if id == SETTINGS_DIALOG {
-                // Ignore the previous frame's animated area size when measuring settings.
-                ui.set_max_height(viewport.y - 76.0);
-                ui.set_min_height(360.0_f32.min(viewport.y - 76.0));
-            }
             let result = ScrollArea::vertical()
                 .id_salt("dialog-content")
                 .max_height(content_height)
@@ -2011,8 +2147,9 @@ fn lane_width(available: f32) -> f32 {
 fn lane_heading(ui: &mut Ui, status: Status, count: usize, language: Language, palette: Palette) {
     let (tint, ink) = palette.status(status);
     ui.horizontal(|ui| {
-        let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 22.0), Sense::hover());
-        ui.painter().circle_filled(dot.center(), 3.5, ink);
+        ui.spacing_mut().item_spacing.x = 5.;
+        let (mark, _) = ui.allocate_exact_size(egui::vec2(4., 17.), Sense::hover());
+        ui.painter().rect_filled(mark, 2., ink);
         let title = status.label(language);
         let number = count.to_string();
         let count_width = 15.0 + 7.0 * number.len() as f32;
@@ -2020,7 +2157,8 @@ fn lane_heading(ui: &mut Ui, status: Status, count: usize, language: Language, p
             (ui.available_width() - count_width - ui.spacing().item_spacing.x).max(32.0);
         ui.add_sized(
             [title_width, 22.0],
-            egui::Label::new(RichText::new(title).size(13.0).strong()).truncate(),
+            egui::Label::new(RichText::new(title).size(13.0).color(palette.ink).strong())
+                .truncate(),
         )
         .on_hover_text(title);
         Frame::new()
@@ -2052,7 +2190,7 @@ fn card(
         .begin(ui);
     let content = &mut frame.content_ui;
     content.set_width(width - 22.0);
-    content.spacing_mut().item_spacing.y = 5.0;
+    content.spacing_mut().item_spacing.y = 7.0;
     content.horizontal(|ui| {
         ui.label(
             RichText::new(format!("#{:03}", task.id))
@@ -2071,43 +2209,106 @@ fn card(
             });
         }
     });
-    content.add(egui::Label::new(RichText::new(&task.title).size(14.0).strong()).wrap());
+    content.add(egui::Label::new(RichText::new(&task.title).size(15.0).strong()).wrap());
+    if let Some(reason) = &task.blocked {
+        Frame::new()
+            .fill(palette.today)
+            .inner_margin(Margin::symmetric(7, 5))
+            .corner_radius(6)
+            .show(content, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(Text::TaskBlocked.get(language))
+                        .size(11.)
+                        .strong()
+                        .color(palette.danger),
+                );
+                ui.add(egui::Label::new(RichText::new(reason).size(12.)).truncate())
+                    .on_hover_text(reason);
+            });
+    }
+    if !task.checklist.is_empty() {
+        let total = task.checklist.len();
+        let done = task.checklist.iter().filter(|item| item.done).count();
+        let color = if done == total {
+            palette.success
+        } else {
+            palette.accent
+        };
+        content.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{done} / {total}"))
+                    .size(11.)
+                    .color(color)
+                    .strong(),
+            );
+            ui.add(
+                egui::ProgressBar::new(done as f32 / total as f32)
+                    .desired_width(ui.available_width())
+                    .desired_height(5.)
+                    .fill(color),
+            );
+        });
+    }
+    if let Some(deadline) = task.deadline {
+        let exact = Text::DueBy.format(language, &[&calendar::display_date(deadline, language)]);
+        let days = (deadline - today).num_days();
+        let (label, ink, tint) = match (task.status, days) {
+            (Status::Done, _) => (exact.clone(), palette.muted, palette.input),
+            (_, ..0) => (
+                calendar::remaining(deadline, today, language),
+                palette.danger,
+                palette.today,
+            ),
+            (_, 0) => (
+                Text::TodayButton.get(language).to_owned(),
+                palette.accent,
+                palette.selection,
+            ),
+            (_, 1) => (
+                Text::DueTomorrow.get(language).to_owned(),
+                palette.accent,
+                palette.selection,
+            ),
+            _ => (exact.clone(), palette.muted, palette.input),
+        };
+        Frame::new()
+            .fill(tint)
+            .corner_radius(6)
+            .inner_margin(Margin::symmetric(6, 3))
+            .show(content, |ui| {
+                ui.label(RichText::new(label).size(11.).color(ink).strong());
+            })
+            .response
+            .on_hover_text(exact);
+    }
     let assignee = task
         .assignee
         .as_deref()
         .map(|id| user_name(id, users))
         .unwrap_or(Text::Unassigned.get(language));
-    content
-        .add(egui::Label::new(RichText::new(assignee).size(11.0).color(palette.muted)).truncate())
-        .on_hover_text(assignee);
-    if let Some(deadline) = task.deadline {
-        let overdue = task.status != Status::Done && deadline < today;
-        let due_today = task.status != Status::Done && deadline == today;
-        let tint = if due_today || overdue {
-            palette.today
-        } else {
-            palette.input
-        };
-        let ink = if overdue {
-            palette.danger
-        } else {
-            palette.muted
-        };
-        Frame::new()
-            .fill(tint)
-            .corner_radius(5)
-            .inner_margin(Margin::symmetric(6, 3))
-            .show(content, |ui| {
-                ui.label(
-                    RichText::new(
-                        Text::DueBy
-                            .format(language, &[&calendar::display_date(deadline, language)]),
-                    )
-                    .size(10.0)
-                    .color(ink),
-                );
-            });
-    }
+    content.horizontal(|ui| {
+        if task.assignee.is_some() {
+            let (avatar, _) = ui.allocate_exact_size(egui::Vec2::splat(21.), Sense::hover());
+            let (fill, ink) = palette.status(task.status);
+            ui.painter().circle_filled(avatar.center(), 10., fill);
+            let initial = assignee
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string();
+            ui.painter().text(
+                avatar.center(),
+                egui::Align2::CENTER_CENTER,
+                initial,
+                egui::FontId::proportional(11.),
+                ink,
+            );
+        }
+        ui.add(egui::Label::new(RichText::new(assignee).size(12.).color(palette.muted)).truncate())
+            .on_hover_text(assignee);
+    });
     let sense = if draggable {
         Sense::click_and_drag()
     } else {
@@ -2141,13 +2342,16 @@ fn card(
             palette,
         );
     }
-    let highlight =
-        ui.ctx()
-            .animate_bool_with_time(response.id.with("card-hover"), response.hovered(), 0.12);
+    let highlight = ui
+        .ctx()
+        .animate_bool(response.id.with("card-hover"), response.hovered());
     frame.frame.stroke.color = palette.border.lerp_to_gamma(palette.accent, highlight);
     if pressed || active {
         frame.frame.fill = palette.input;
         frame.frame.stroke.color = palette.accent.gamma_multiply(0.55);
+    }
+    if task.blocked.is_some() {
+        frame.frame.stroke.color = palette.danger;
     }
     frame.paint(ui);
     response
@@ -2196,6 +2400,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deadline_filters_handle_year_boundaries_and_finished_tasks() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let friday = today.succ_opt().unwrap();
+        let monday = today + chrono::Days::new(4);
+        for filter in [
+            DeadlineFilter::Overdue,
+            DeadlineFilter::Today,
+            DeadlineFilter::ThisWeek,
+        ] {
+            assert!(!filter.includes(Status::Doing, None, today));
+            assert!(!filter.includes(Status::Done, today.pred_opt(), today));
+        }
+        assert!(DeadlineFilter::All.includes(Status::Done, None, today));
+        assert!(DeadlineFilter::Overdue.includes(Status::Doing, today.pred_opt(), today));
+        assert!(!DeadlineFilter::Overdue.includes(Status::Doing, Some(today), today));
+        assert!(DeadlineFilter::Today.includes(Status::Doing, Some(today), today));
+        assert!(DeadlineFilter::ThisWeek.includes(Status::Doing, Some(friday), today));
+        assert!(!DeadlineFilter::ThisWeek.includes(Status::Doing, Some(monday), today));
+    }
+
+    #[test]
     fn board_lanes_align_at_widescreen_and_compact_sizes() {
         let today = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
         let now = Local::now();
@@ -2220,6 +2445,13 @@ mod tests {
                     deadline: Some(today),
                     revision: id,
                     comments: Vec::new(),
+                    blocked: (status == Status::Doing).then(|| "Warten auf Freigabe".into()),
+                    checklist: vec![crate::board::CheckItem {
+                        id: 42,
+                        text: "Entwurf".into(),
+                        done: true,
+                    }],
+                    history: Vec::new(),
                 },
             );
         }
@@ -2249,6 +2481,7 @@ mod tests {
             let preferences = Preferences {
                 theme,
                 language: Language::German,
+                ..Preferences::default()
             };
             let mut app = App::new(ctx.clone(), Err(Text::NoAppFolder.into()), preferences);
             let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
@@ -2279,6 +2512,13 @@ mod tests {
                     _ => None,
                 })
             };
+            if all_fit {
+                let reset = label_pos(Text::ResetFilters.get(Language::German)).unwrap();
+                let blocked = label_pos(Text::FilterBlocked.get(Language::German)).unwrap();
+                assert!(reset.x > blocked.x && viewport.contains(reset));
+                assert!(label_pos("1 / 1").is_some());
+                assert!(label_pos("Warten auf Freigabe").is_some());
+            }
             let gear =
                 label_pos("⚙").unwrap_or_else(|| panic!("{size:?}: settings icon is missing"));
             let sign_out = label_pos(Text::SignOut.get(Language::German)).unwrap();
@@ -2383,6 +2623,68 @@ mod tests {
                 let released = draw(vec![press(to, false)]);
                 assert!(preview(&released).is_none());
                 assert!(matches!(app.pending, Some(AfterSave::Board)));
+            }
+        }
+    }
+
+    #[test]
+    fn settings_fit_at_minimum_window_height_in_all_languages() {
+        for language in Language::ALL {
+            let ctx = Context::default();
+            let prefs = Preferences {
+                language,
+                ..Default::default()
+            };
+            let mut app = App::new(ctx.clone(), Err(Text::NoAppFolder.into()), prefs);
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(940., 480.));
+            let mut draw = || {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(viewport),
+                        ..Default::default()
+                    },
+                    |ctx| app.settings_modal(ctx),
+                )
+            };
+            draw();
+            let output = draw();
+            let bounds = |label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|item| match &item.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let header_bottom = bounds(Text::Settings.get(language))
+                .bottom()
+                .max(bounds("×").bottom());
+            let theme = bounds(Text::Theme.get(language));
+            assert!(
+                theme.top() >= header_bottom + 10.,
+                "{language:?}: {header_bottom} {theme:?}"
+            );
+            for choice in Theme::ALL {
+                assert!(bounds(choice.name(language)).top() >= theme.bottom() + 8.);
+            }
+            for label in [
+                Text::ReducedMotion,
+                Text::CreatedBy,
+                Text::ProjectGitHub,
+                Text::Dracula,
+                Text::Alucard,
+                Text::Version,
+                Text::License,
+            ] {
+                assert!(output.shapes.iter().any(|item| matches!(&item.shape,
+                    egui::Shape::Text(t) if t.galley.text().starts_with(label.get(language))
+                    && !t.galley.elided
+                    && item.clip_rect.intersect(viewport).contains_rect(t.visual_bounding_rect())
+                )), "{language:?} {label:?}");
             }
         }
     }
@@ -2542,6 +2844,12 @@ mod tests {
             },
         );
         assert_eq!(animation.index, 1);
+        Preferences {
+            reduced_motion: true,
+            ..Preferences::default()
+        }
+        .install(&ctx);
+        assert_eq!(Rickroll::new(&ctx).frames.len(), 1);
     }
 
     #[test]

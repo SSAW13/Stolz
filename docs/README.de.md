@@ -27,7 +27,7 @@ Schließe die alte Anwendung auf allen Rechnern, sichere `users.txt` und `board-
 
 ## Einstellungen
 
-Das Zahnrad öffnet die Einstellungen auf dem Anmeldebildschirm und auf dem Board. Dort kannst du das helle oder dunkle Design, Dracula Edition oder Alucard Edition und anschließend die Sprache wählen. Deutsch, Englisch, Russisch und Spanisch stehen zur Verfügung. Änderungen gelten sofort und werden im Benutzerprofil des Rechners gespeichert. Unten stehen die Herkunft des Namens, der Entwickler und der Link zum GitHub-Projekt.
+Das Zahnrad öffnet die Einstellungen auf dem Anmeldebildschirm und auf dem Board. Dort kannst du das helle oder dunkle Design, Dracula Edition oder Alucard Edition und anschließend die Sprache wählen. Deutsch, Englisch, Russisch und Spanisch stehen zur Verfügung. Änderungen gelten sofort und werden im Benutzerprofil des Rechners gespeichert. Unten stehen Entwickler, GitHub-Link, Version und Lizenz.
 
 ## Mit Aufgaben arbeiten
 
@@ -43,6 +43,14 @@ Das Zahnrad öffnet die Einstellungen auf dem Anmeldebildschirm und auf dem Boar
 Vor der ersten Nutzung alle Clients auf Version 1.1 aktualisieren. Ältere Versionen können die neuen Ereignisse nicht lesen. Wiederhergestellte Karten kehren mit allen Daten in ihre ursprüngliche Spalte zurück. Das Löschen erfordert eine Bestätigung und lässt frühere Journaleinträge bestehen.
 
 Die Spalten folgen der Reihenfolge **Ideen → Zugewiesen → In Arbeit → In Prüfung → Abgeschlossen**. Eine Karte ohne zuständige Person beginnt in **Ideen**. Bei der ersten Zuweisung wechselt sie zu **Zugewiesen**. Verschiebe eine Karte mit den Schaltflächen in der Karte oder ziehe sie in eine benachbarte Spalte. Klicke auf eine Karte, um sie zu öffnen. Titel und Beschreibung werden beim Erstellen festgelegt. Ergänzungen kommen in die Kommentare. Die Suche umfasst Nummer, Titel, Beschreibung und zuständige Person. **Meine Aufgaben** zeigt die Karten des aktuell angemeldeten Benutzers.
+
+### Aufgaben in Version 1.2
+
+Vor der ersten Blockierung oder Checkliste alle Clients auf 1.2 aktualisieren. Der Verlauf zeigt auch ältere Einträge aus dem Journal, die neuesten zuerst.
+
+Suche, eigene Aufgaben und blockierte Karten lassen sich mit Fristen für offene Aufgaben kombinieren. Die Woche läuft von Montag bis Sonntag. Die Suche erfasst auch Checklisten und Gründe für Blockierungen.
+
+Teamleitung, Assistenz und die zugewiesene Person können offene Aufgaben mit Begründung blockieren, freigeben und die Checkliste bearbeiten. Blockierte Karten bleiben in ihrer Spalte. Das Board zeigt den Fortschritt. „Bewegung reduzieren“ deaktiviert Schneefall, Fensterübergänge und die Bewegung der Anmeldeschaltfläche.
 
 ## Kalender und Erinnerungen
 
